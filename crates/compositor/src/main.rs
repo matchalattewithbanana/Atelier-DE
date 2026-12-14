@@ -19,6 +19,8 @@ mod workspace_affinity;
 #[cfg(feature = "native-session")]
 mod output_presentation;
 #[cfg(any(feature = "native-session", test))]
+mod refresh_pacing;
+#[cfg(any(feature = "native-session", test))]
 mod drm_events;
 mod session_lock;
 #[cfg(feature = "native-session")]
