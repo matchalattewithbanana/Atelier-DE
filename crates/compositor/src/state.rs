@@ -44,6 +44,7 @@ pub struct Atelier {
     shm: ShmState,
     seats: SeatState<Self>,
     data_device: DataDeviceState,
+    clipboard_source: Option<WlDataSource>,
     _outputs: OutputManagerState,
     #[cfg(feature = "native-session")]
     cursor_shapes:Option<smithay::wayland::cursor_shape::CursorShapeManagerState>,
@@ -108,7 +109,7 @@ impl Atelier {
             compositor: CompositorState::new::<Self>(display), shell: XdgShellState::new::<Self>(display),
             layer_shell: WlrLayerShellState::new::<Self>(display), focused_layer: None,
             shm: ShmState::new::<Self>(display, vec![]), seats,
-            data_device: DataDeviceState::new::<Self>(display), _outputs: OutputManagerState::new_with_xdg_output::<Self>(display),
+            data_device: DataDeviceState::new::<Self>(display), clipboard_source: None, _outputs: OutputManagerState::new_with_xdg_output::<Self>(display),
             #[cfg(feature = "native-session")]
             cursor_shapes:None,
             seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
@@ -705,11 +706,25 @@ smithay::delegate_cursor_shape!(Atelier);
 // Keep the ordinary data-device delegates, but guard state-changing
 // clipboard and drag requests at dispatch rather than after Smithay applies them.
 use smithay::reexports::wayland_server::{Dispatch,DataInit,protocol::{
-    wl_data_device::{self,WlDataDevice},wl_data_device_manager::WlDataDeviceManager,wl_data_source::WlDataSource}};
+    wl_data_device::{self,WlDataDevice},wl_data_device_manager::WlDataDeviceManager,wl_data_source::{self,WlDataSource}}};
 use smithay::wayland::selection::data_device::{DataDeviceUserData,DataSourceUserData};
 smithay::reexports::wayland_server::delegate_global_dispatch!(Atelier: [WlDataDeviceManager: ()] => DataDeviceState);
 smithay::reexports::wayland_server::delegate_dispatch!(Atelier: [WlDataDeviceManager: ()] => DataDeviceState);
-smithay::reexports::wayland_server::delegate_dispatch!(Atelier: [WlDataSource: DataSourceUserData] => DataDeviceState);
+impl Dispatch<WlDataSource,DataSourceUserData> for Atelier{
+    fn request(state:&mut Self,client:&Client,resource:&WlDataSource,request:wl_data_source::Request,
+        data:&DataSourceUserData,dh:&DisplayHandle,init:&mut DataInit<'_,Self>){
+        <DataDeviceState as Dispatch<WlDataSource,DataSourceUserData,Self>>::request(state,client,resource,request,data,dh,init);
+    }
+    fn destroyed(state:&mut Self,client:ClientId,resource:&WlDataSource,data:&DataSourceUserData){
+        <DataDeviceState as Dispatch<WlDataSource,DataSourceUserData,Self>>::destroyed(state,client,resource,data);
+        // Only the current source may clear selection. Destroying an earlier
+        // cancelled source must not erase a replacement from another client.
+        if state.clipboard_source.as_ref()==Some(resource){
+            state.clipboard_source=None;
+            smithay::wayland::selection::data_device::clear_data_device_selection(&state.display,&state.seat);
+        }
+    }
+}
 impl Dispatch<WlDataDevice,DataDeviceUserData> for Atelier{
     fn request(state:&mut Self,client:&Client,resource:&WlDataDevice,request:wl_data_device::Request,
         data:&DataDeviceUserData,dh:&DisplayHandle,init:&mut DataInit<'_,Self>){
@@ -728,6 +743,12 @@ impl Dispatch<WlDataDevice,DataDeviceUserData> for Atelier{
                         .is_some_and(|(surface,_)|surface==*origin)
             });
             if !valid{return;}
+        }
+        if let wl_data_device::Request::SetSelection{source,..}=&request{
+            use smithay::reexports::wayland_server::Resource;
+            // Mirror Smithay's focused-client admission on our single seat.
+            if !state.seat.get_keyboard().is_some_and(|keyboard|keyboard.client_of_object_has_focus(&resource.id())){return;}
+            state.clipboard_source=source.clone();
         }
         <DataDeviceState as Dispatch<WlDataDevice,DataDeviceUserData,Self>>::request(state,client,resource,request,data,dh,init);
     }
