@@ -718,9 +718,12 @@ impl Dispatch<WlDataDevice,DataDeviceUserData> for Atelier{
         // request's origin to the grab's starting surface in this path.
         // Atelier has only a pointer seat today; touch drag must get its own
         // equivalent validation when touch input is introduced.
+        // DnD clears ordinary pointer focus; require it here so the original
+        // serial cannot replace a drag already in progress.
         if let wl_data_device::Request::StartDrag{origin,serial,..}=&request{
             let valid=state.seat.get_pointer().is_some_and(|pointer|{
                 pointer.has_grab(Serial::from(*serial))&&
+                    pointer.current_focus().as_ref()==Some(origin)&&
                     pointer.grab_start_data().and_then(|data|data.focus)
                         .is_some_and(|(surface,_)|surface==*origin)
             });
