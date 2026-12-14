@@ -624,6 +624,10 @@ fn start_test_drag(h:&mut Harness,a:&mut SelectionClient)->u32{
     let raw:u32=serial.into();
     a.wire.words(a.device,0,&[source,a.root,0,raw]);a.wire.roundtrip(h);
     assert!(pointer.current_focus().is_none());
+    // Even the correct original serial and origin must not replace a live drag.
+    let duplicate=a.source("text/plain");a.wire.words(duplicate,2,&[1]);
+    a.wire.words(a.device,0,&[duplicate,a.root,0,raw]);a.wire.roundtrip(h);
+    assert!(pointer.current_focus().is_none());
     source
 }
 
