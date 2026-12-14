@@ -15,7 +15,7 @@ use smithay::{
         compositor::{get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler, CompositorState},
         output::{OutputHandler, OutputManagerState},
         selection::{data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler}, SelectionHandler},
-        shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData},
+        shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData, SurfaceCachedState},
         shm::{ShmHandler, ShmState},
         shell::wlr_layer::{Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
     },
@@ -24,6 +24,8 @@ use std::os::fd::OwnedFd;
 #[cfg(feature = "native-session")]
 #[path = "lock_protocol.rs"]
 mod lock_protocol;
+#[path = "floating_grab.rs"]
+mod floating_grab;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
 
 /// Fullscreen takes precedence over maximized; restore geometry belongs to
@@ -58,6 +60,8 @@ pub struct Atelier {
     pending: Vec<ToplevelSurface>,
     layout: atelier_config::Layout,
     windows: Vec<Window>,
+    grid_hints: Vec<(Window,crate::layout::SizeLimits)>,
+    resize_anchors: Vec<floating_grab::ResizeAnchor>,
     task_ids: Vec<(Window,u64)>,
     placements:Vec<Placement>,
     spacing:atelier_config::WindowSpacing,
@@ -112,7 +116,7 @@ impl Atelier {
             data_device: DataDeviceState::new::<Self>(display), clipboard_source: None, _outputs: OutputManagerState::new_with_xdg_output::<Self>(display),
             #[cfg(feature = "native-session")]
             cursor_shapes:None,
-            seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
+            seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), grid_hints: Vec::new(), resize_anchors: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
             appearance_monitor:atelier_config::appearance_path().ok().map(atelier_config::AppearanceMonitor::new),
             active_workspace: 0, parked: std::array::from_fn(|_| Vec::new()), focused: None, scene_dirty: true, session_lock:Default::default(),input_gate:Default::default(),restore_input:false,
             #[cfg(feature = "native-session")]
@@ -257,6 +261,15 @@ impl Atelier {
     fn is_fullscreen(&self,window:&Window)->bool{
         self.placement(window).is_some_and(|p|p.fullscreen)
     }
+    fn size_limits(window:&Window)->crate::layout::SizeLimits{
+        let Some(surface)=window.toplevel()else{return Default::default();};
+        with_states(surface.wl_surface(),|states|{
+            let mut cache=states.cached_state.get::<SurfaceCachedState>();
+            let current=cache.current();
+            crate::layout::SizeLimits{min:(current.min_size.w,current.min_size.h),
+                max:(current.max_size.w,current.max_size.h)}
+        })
+    }
     fn output_areas(&self)->Option<(smithay::utils::Rectangle<i32,Logical>,smithay::utils::Rectangle<i32,Logical>)>{
         let full=self.space.output_geometry(&self.output)?;
         let local=layer_map_for_output(&self.output).non_exclusive_zone();
@@ -265,16 +278,31 @@ impl Atelier {
     fn reflow(&mut self) {
         let Some((bounds,zone))=self.output_areas() else{return;};
         let top=self.space.elements().next_back().cloned();
+        self.grid_hints.clear();
         if self.layout==atelier_config::Layout::Grid{
             let normal:Vec<_>=self.windows.iter().filter(|w|self.placement(w).is_none()).cloned().collect();
-            if let Some(tiles)=crate::layout::spaced_grid(zone.size.w,zone.size.h,normal.len(),self.spacing){
-                for (window,tile) in normal.iter().zip(tiles){
-                    let tile=crate::scene::inset_tile(tile,self.border.width);
-                    self.space.map_element(window.clone(),(zone.loc.x+tile.x,zone.loc.y+tile.y),false);
-                    if let Some(surface)=window.toplevel(){
-                        surface.with_pending_state(|state|state.size=Some((tile.width,tile.height).into()));
-                        surface.send_pending_configure();
-                    }
+            self.grid_hints=normal.iter().map(|w|(w.clone(),Self::size_limits(w))).collect();
+            // Compute all cells before changing any window, so an impossible
+            // minimum cannot leave a partially applied tiled arrangement.
+            let fitted=crate::layout::spaced_grid(zone.size.w,zone.size.h,normal.len(),self.spacing)
+                .and_then(|tiles|tiles.into_iter().zip(&self.grid_hints).map(|(tile,(_,limits))|
+                    limits.fit_tile(crate::scene::inset_tile(tile,self.border.width))).collect::<Option<Vec<_>>>());
+            for (index,window) in normal.iter().enumerate(){
+                let (position,size)=if let Some(tiles)=&fitted{
+                    let tile=tiles[index];
+                    ((zone.loc.x.saturating_add(tile.x),zone.loc.y.saturating_add(tile.y)),
+                        Some((tile.width,tile.height).into()))
+                }else{
+                    // An impossible grid becomes a client-sized cascade.
+                    // Do not request a potentially enormous client minimum.
+                    let offset=24+(index%8) as i32*24;
+                    ((zone.loc.x.saturating_add(offset.min(zone.size.w.saturating_sub(1).max(0))),
+                      zone.loc.y.saturating_add(offset.min(zone.size.h.saturating_sub(1).max(0)))),None)
+                };
+                self.space.map_element(window.clone(),position,false);
+                if let Some(surface)=window.toplevel(){
+                    surface.with_pending_state(|state|state.size=size);
+                    surface.send_pending_configure();
                 }
             }
         }
@@ -294,6 +322,7 @@ impl Atelier {
 
     fn set_placement(&mut self,surface:ToplevelSurface,fullscreen:bool,enabled:bool){
         let window=self.window_for_surface(surface.wl_surface());
+        if let Some(window)=&window{self.cancel_floating_grab(window);}
         let Some((bounds,zone))=self.output_areas()else{return;};
         let index=self.placements.iter().position(|p|p.surface==surface);
         let mut placement=match index{
@@ -546,6 +575,7 @@ impl Atelier {
     }
 
     fn unmap(&mut self, window: &Window) {
+        self.cancel_floating_grab(window);
         self.scene_dirty = true;
         self.opening_fades.cancel(window);
         self.task_ids.retain(|(candidate,_)|candidate!=window);
@@ -601,7 +631,15 @@ impl CompositorHandler for Atelier {
             });
             let existing = self.window_for_surface(&root);
             if let Some(window) = existing {
-                if mapped { window.on_commit(); }
+                if mapped {
+                    window.on_commit();
+                    if surface==&root{self.apply_resize_anchor(&window);}
+                    // Hints are double-buffered; only committed changes in an
+                    // active normal grid window require another layout pass.
+                    if self.grid_hints.iter().any(|(candidate,old)|candidate==&window&&*old!=Self::size_limits(&window)){
+                        self.reflow();
+                    }
+                }
                 else if let Some(toplevel) = window.toplevel().cloned() {
                     self.unmap(&window);
                     self.pending.push(toplevel);
@@ -662,6 +700,13 @@ impl XdgShellHandler for Atelier {
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
         surface.with_pending_state(|state| { state.geometry = positioner.get_geometry(); });
         surface.send_repositioned(token);
+    }
+    fn move_request(&mut self,surface:ToplevelSurface,seat:WlSeat,serial:Serial){
+        self.begin_floating_grab(surface,seat,serial,None);
+    }
+    fn resize_request(&mut self,surface:ToplevelSurface,seat:WlSeat,serial:Serial,
+        edges:smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge){
+        self.begin_floating_grab(surface,seat,serial,Some(edges));
     }
     fn fullscreen_request(&mut self,surface:ToplevelSurface,_:Option<WlOutput>){self.set_placement(surface,true,true);}
     fn unfullscreen_request(&mut self,surface:ToplevelSurface){self.set_placement(surface,true,false);}
