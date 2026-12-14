@@ -193,6 +193,20 @@ impl Atelier {
             if let Some(previous) = previous { self.output.delete_mode(previous); }
             layer_map_for_output(&self.output).arrange();
             self.reflow();
+            // Reproject immediately when geometry shrinks, not only on the
+            // next physical input event.
+            if let Some(location)=crate::output_geometry::project_pointer(self.pointer_position,
+                self.space.outputs().filter_map(|output|self.space.output_geometry(output))){
+                if location!=self.pointer_position{
+                    self.pointer_position=location;
+                    if let Some(pointer)=self.seat.get_pointer(){
+                        let focus=self.input_pointer_focus();
+                        pointer.motion(self,focus,&smithay::input::pointer::MotionEvent{
+                            location,serial:SERIAL_COUNTER.next_serial(),time:0});
+                        pointer.frame(self);
+                    }
+                }
+            }
         }
     }
 
@@ -243,10 +257,14 @@ impl Atelier {
     fn is_fullscreen(&self,window:&Window)->bool{
         self.placement(window).is_some_and(|p|p.fullscreen)
     }
+    fn output_areas(&self)->Option<(smithay::utils::Rectangle<i32,Logical>,smithay::utils::Rectangle<i32,Logical>)>{
+        let full=self.space.output_geometry(&self.output)?;
+        let local=layer_map_for_output(&self.output).non_exclusive_zone();
+        Some((full,crate::output_geometry::global_work_area(full,local)))
+    }
     fn reflow(&mut self) {
-        let Some(mode)=self.output.current_mode() else{return;};
+        let Some((bounds,zone))=self.output_areas() else{return;};
         let top=self.space.elements().next_back().cloned();
-        let zone=layer_map_for_output(&self.output).non_exclusive_zone();
         if self.layout==atelier_config::Layout::Grid{
             let normal:Vec<_>=self.windows.iter().filter(|w|self.placement(w).is_none()).cloned().collect();
             if let Some(tiles)=crate::layout::spaced_grid(zone.size.w,zone.size.h,normal.len(),self.spacing){
@@ -262,7 +280,7 @@ impl Atelier {
         }
         let special:Vec<_>=self.windows.iter().filter_map(|w|self.placement(w).map(|p|(w.clone(),p.fullscreen))).collect();
         for (window,full) in special{
-            let (position,size)=if full{((0,0).into(),(mode.size.w,mode.size.h).into())}else{
+            let (position,size)=if full{(bounds.loc,bounds.size)}else{
                 (zone.loc,(zone.size.w.max(1),zone.size.h.max(1)).into())
             };
             self.space.map_element(window.clone(),position,false);
@@ -276,8 +294,7 @@ impl Atelier {
 
     fn set_placement(&mut self,surface:ToplevelSurface,fullscreen:bool,enabled:bool){
         let window=self.window_for_surface(surface.wl_surface());
-        let Some(mode)=self.output.current_mode()else{return;};
-        let zone=layer_map_for_output(&self.output).non_exclusive_zone();
+        let Some((bounds,zone))=self.output_areas()else{return;};
         let index=self.placements.iter().position(|p|p.surface==surface);
         let mut placement=match index{
             Some(index)=>self.placements.remove(index),
@@ -290,7 +307,7 @@ impl Atelier {
         surface.with_pending_state(|state|{
             if placement.fullscreen{state.states.set(XdgState::Fullscreen);}else{state.states.unset(XdgState::Fullscreen);}
             if placement.maximized&&!placement.fullscreen{state.states.set(XdgState::Maximized);}else{state.states.unset(XdgState::Maximized);}
-            state.size=if placement.fullscreen{Some((mode.size.w,mode.size.h).into())}
+            state.size=if placement.fullscreen{Some(bounds.size)}
                 else if placement.maximized{Some((zone.size.w.max(1),zone.size.h.max(1)).into())}else{None};
         });
         if active{
@@ -432,11 +449,12 @@ impl Atelier {
 
     fn layer_hit(&self, layers: &[Layer]) -> Option<(DesktopLayer, WlSurface, Point<f64, Logical>)> {
         let p = self.pointer_position;
+        let output_origin=self.space.output_geometry(&self.output)?.loc;
         let map = layer_map_for_output(&self.output);
         for &level in layers {
             for layer in map.layers_on(level).rev() {
                 let Some(geometry) = map.layer_geometry(layer) else { continue; };
-                let origin = geometry.loc - layer.bbox().loc;
+                let origin = output_origin + geometry.loc - layer.bbox().loc;
                 let local = (p.x - f64::from(origin.x), p.y - f64::from(origin.y));
                 if let Some((surface, offset)) = layer.surface_under(local, WindowSurfaceType::ALL) {
                     return Some((layer.clone(), surface, (f64::from(origin.x + offset.x), f64::from(origin.y + offset.y)).into()));
