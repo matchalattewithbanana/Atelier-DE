@@ -442,16 +442,22 @@ pub fn present_test(fd: &OwnedFd, mut poll_session: impl FnMut() -> Result<bool>
 
 
 #[cfg(feature = "native-session")]
-fn flip_completed(card: &Card<'_>, crtc: control::crtc::Handle) -> Result<bool> {
+fn read_flip_batch(card:&Card<'_>)->Result<crate::drm_events::FlipBatch>{
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
-    let mut fds = [PollFd::new(card, PollFlags::IN)];
-    let immediately = Timespec { tv_sec: 0, tv_nsec: 0 };
-    poll(&mut fds, Some(&immediately)).context("poll DRM event descriptor")?;
-    let flags = fds[0].revents();
-    if flags.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) { bail!("DRM event descriptor failed"); }
-    if !flags.contains(PollFlags::IN) { return Ok(false); }
-    let events = card.receive_events().context("read DRM events")?;
-    Ok(events.into_iter().any(|event| matches!(event, control::Event::PageFlip(flip) if flip.crtc == crtc)))
+    let mut batch=crate::drm_events::FlipBatch::default();
+    let mut fds=[PollFd::new(card,PollFlags::IN)];
+    let immediately=Timespec{tv_sec:0,tv_nsec:0};
+    poll(&mut fds,Some(&immediately)).context("poll DRM event descriptor")?;
+    let flags=fds[0].revents();
+    if flags.intersects(PollFlags::ERR|PollFlags::HUP|PollFlags::NVAL){bail!("DRM event descriptor failed");}
+    if flags.contains(PollFlags::IN){
+        for event in card.receive_events().context("read DRM events")?{
+            if let control::Event::PageFlip(flip)=event{
+                batch.record(u32::from(flip.crtc));
+            }
+        }
+    }
+    Ok(batch)
 }
 
 // Recovery must not overwrite a framebuffer installed by another owner.
@@ -789,22 +795,31 @@ pub fn run_native(
                     .map_err(|error| anyhow::anyhow!("dispatch native events: {error}"))?;
                 continuity.ensure(session.is_active())?;
 
-                // A completed flip, not submission, releases the old buffer and timestamps clients.
-                if let Some(slot)=presentation.pending(){
-                    if flip_completed(&card, route.crtc)? {
+                // Read once even when idle. Never retain an event for a
+                // later submission or let another CRTC release this slot.
+                let mut flips=read_flip_batch(&card)?;
+                let pending=presentation.pending();
+                let completed=flips.take_completion(u32::from(route.crtc),pending.is_some())
+                    .map_err(|error|anyhow::anyhow!("unexpected native page-flip sequence: {error:?}"))?;
+                if flips.unmatched_routes()!=0{
+                    tracing::debug!(routes=flips.unmatched_routes(),"ignoring page flips outside the current native route");
+                }
+                if completed{
                     continuity.ensure(session.is_active())?;
-                    // Never acknowledge a protected flip merely because an
-                    // event for this CRTC arrived. Verify the presented FB
-                    // and every active plane before notifying the lock owner.
+                    let slot=pending.expect("completion requires a pending slot");
+                    let expected=u64::from(u32::from(slots[slot].1));
+                    // Verify framebuffer ownership on ordinary as well as
+                    // protected completions before releasing the previous slot.
                     if !state.borrow().desktop_visible(){
-                        protected_route(&card,&route,u64::from(u32::from(slots[slot].1)))?;
+                        protected_route(&card,&route,expected)?;
+                    }else if property(&card,route.plane,"FB_ID")?.1!=expected{
+                        bail!("native page flip did not match the pending framebuffer");
                     }
                     let protected=presentation.completed().expect("verified pending flip");
-                    let mut state = state.borrow_mut();
+                    let mut state=state.borrow_mut();
                     if let Some(frame)=protected{state.protected_frame_presented(frame);}
                     state.send_frames(started.elapsed());
                     state.send_cursor_frames(started.elapsed());
-                    }
                 }
                 if presentation.timed_out(Duration::from_secs(1)) {
                     bail!("timed out waiting for native page flip");
