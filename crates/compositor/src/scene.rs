@@ -13,6 +13,7 @@ use smithay::{
         element::{render_elements,AsRenderElements,Element,RenderElement,Id,Kind,solid::{SolidColorBuffer,SolidColorRenderElement},surface::{WaylandSurfaceRenderElement,WaylandSurfaceTexture,render_elements_from_surface_tree}},
     },
     desktop::{layer_map_for_output,PopupManager},
+    output::Output,
     utils::{Buffer,Logical,Physical,Point,Rectangle,Scale,Transform},
     wayland::{compositor::{with_states,SurfaceAttributes,RectangleKind},shell::wlr_layer::Layer},
 };
@@ -351,20 +352,26 @@ fn add_blur(requests:&mut Vec<BlurRequest>,request:BlurRequest){
     // Since discovery is front-to-back, keep the frontmost eligible surface.
     if !requests.iter().any(|r|r.target==request.target){requests.push(request);}
 }
-pub fn elements(state:&Atelier,renderer:&mut GlesRenderer,shaders:&mut SceneShaders,color:[f32;4])->Result<Vec<SceneElement>>{
+/// Scene coordinates are relative to the explicit target output, while
+/// window geometry remains global and layer-shell geometry remains local.
+/// The current backend only accepts normal, scale-1 outputs; never silently
+/// mix physical damage with an unsupported scale or transform.
+pub fn elements(state:&Atelier,output:&Output,renderer:&mut GlesRenderer,shaders:&mut SceneShaders,color:[f32;4])->Result<Vec<SceneElement>>{
+    let bounds=state.space.output_geometry(output).context("unmapped output")?;
+    let scale=output.current_scale().fractional_scale();
+    anyhow::ensure!(bounds.size.w>0&&bounds.size.h>0,"empty output geometry");
+    anyhow::ensure!(scale==1.0&&output.current_transform()==Transform::Normal,"scene output scale/transform not yet supported");
+    let physical_bounds=Rectangle::<i32,Physical>::from_size(bounds.size.to_physical(1));
     if !state.desktop_visible(){
         // Protected frames contain only an accepted lock tree on the
         // backend's opaque black clear. Never fall back to desktop content.
         #[cfg(feature = "native-session")]
-        if let Some(surface)=state.lock_surface(){
+        if output==&state.output{if let Some(surface)=state.lock_surface(){
             return Ok(render_elements_from_surface_tree(renderer,surface,
                 Point::<i32,Physical>::from((0,0)),Scale::from(1.0),1.0,Kind::Unspecified));
-        }
+        }}
         return Ok(Vec::new());
     }
-    let output=&state.output;
-    let bounds=state.space.output_geometry(output).context("unmapped output")?;
-    let scale=output.current_scale().fractional_scale();
     let map=layer_map_for_output(output);
     let mut result=Vec::new();
     let mut blurs=Vec::new();
@@ -373,8 +380,9 @@ pub fn elements(state:&Atelier,renderer:&mut GlesRenderer,shaders:&mut SceneShad
     let layers=|levels:&[Layer],result:&mut Vec<SceneElement>,renderer:&mut GlesRenderer,blurs:&mut Vec<BlurRequest>|{
         for &level in levels{
             for layer in map.layers_on(level).rev(){
-                let Some(geometry)=map.layer_geometry(layer)else{continue;};
-                let origin=geometry.loc-layer.bbox().loc-bounds.loc;
+                let Some(local)=map.layer_geometry(layer)else{continue;};
+                let origin=local.loc-layer.bbox().loc;
+                let geometry=Rectangle::new(local.loc+bounds.loc,local.size);
                 let first=result.len();
                 result.extend(layer.render_elements::<SceneElement>(renderer,origin.to_physical_precise_round(scale),Scale::from(scale),1.0));
                 // Restrict blur to known shell namespaces and mapped content.
@@ -398,7 +406,7 @@ pub fn elements(state:&Atelier,renderer:&mut GlesRenderer,shaders:&mut SceneShad
         }
     };
     layers(&[Layer::Overlay,Layer::Top],&mut result,renderer,&mut blurs);
-    let clip=map.non_exclusive_zone();
+    let clip=crate::output_geometry::global_work_area(bounds,map.non_exclusive_zone());
     for window in state.space.elements().rev(){
         let Some(geometry)=state.space.element_geometry(window)else{continue;};
         let origin=geometry.loc-window.geometry().loc-bounds.loc;
@@ -508,6 +516,9 @@ pub fn elements(state:&Atelier,renderer:&mut GlesRenderer,shaders:&mut SceneShad
     shaders.backdrop.retain(active);
     // Reverse insertion preserves the original indices for all requests.
     for (index,element) in insertions.into_iter().rev(){result.insert(index,element);}
+    // Cull only after constructing the complete scene: a popup or shadow
+    // can cross an output edge even when its toplevel is outside that output.
+    result.retain(|element|element.geometry(Scale::from(1.0)).overlaps(physical_bounds));
     Ok(result)
 }
 #[cfg(test)]
