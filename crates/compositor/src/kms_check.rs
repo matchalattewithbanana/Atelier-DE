@@ -546,9 +546,9 @@ struct NativeOutput {
 
 #[cfg(feature = "native-session")]
 impl NativeOutput {
-    fn new(route:Route,original:u64,bounds:smithay::utils::Rectangle<i32,smithay::utils::Physical>)->Self{
+    fn new(route:Route,original:u64,bounds:smithay::utils::Rectangle<i32,smithay::utils::Physical>,refresh_mhz:i32)->Self{
         Self{route,original,slots:Vec::with_capacity(2),
-            presentation:crate::output_presentation::OutputPresentation::new(bounds)}
+            presentation:crate::output_presentation::OutputPresentation::new(bounds,refresh_mhz)}
     }
 
     fn preflight(&mut self,card:&Card<'_>,
@@ -838,7 +838,7 @@ pub fn run_native(
     let mut workspace_control = crate::workspace_control::WorkspaceControl::bind(socket)?;
 
     let (mut renderer,mut allocator)=native_graphics(fd)?;
-    let mut output=NativeOutput::new(route,original,output_damage);
+    let mut output=NativeOutput::new(route,original,output_damage,refresh);
     let mut shaders=crate::scene::SceneShaders::default();
     let mut cursor_theme=crate::native_cursor::CursorTheme::load(&mut renderer);
 
@@ -874,7 +874,7 @@ pub fn run_native(
             println!("Atelier native ready: WAYLAND_DISPLAY={socket}");
             while running.load(Ordering::SeqCst) || output.presentation.pending().is_some() {
                 output.presentation.report_due();
-                event_loop.dispatch(Duration::from_millis(8), &mut ())
+                event_loop.dispatch(output.presentation.wait_budget(), &mut ())
                     .map_err(|error| anyhow::anyhow!("dispatch native events: {error}"))?;
                 continuity.ensure(session.is_active())?;
 
@@ -900,7 +900,7 @@ pub fn run_native(
                     state.send_frames(&state.output,started.elapsed());
                     state.send_cursor_frames(&state.output,started.elapsed());
                 }
-                if output.presentation.timed_out(Duration::from_secs(1)) {
+                if output.presentation.timed_out() {
                     bail!("timed out waiting for native page flip");
                 }
                 if last_route_check.elapsed() >= Duration::from_millis(500) {
