@@ -22,6 +22,8 @@ mod output_presentation;
 mod refresh_pacing;
 #[cfg(any(feature = "native-session", test))]
 mod drm_events;
+#[cfg(any(feature = "native-session", test))]
+mod drm_topology;
 mod session_lock;
 #[cfg(feature = "native-session")]
 mod recovery_supervisor;
