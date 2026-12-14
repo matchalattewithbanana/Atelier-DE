@@ -6,6 +6,7 @@ members = ["crates/config", "crates/compositor", "crates/session", "crates/shell
 version = "0.1.0-alpha.1"
 edition = "2021"
 publish = false
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 atelier-config = { path = "crates/config" }
