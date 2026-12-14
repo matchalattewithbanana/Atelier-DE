@@ -524,18 +524,12 @@ fn clipboard_focus_mime_replacement_and_clear(){
     a.wire.take();a.focus(&mut h);assert_eq!(a.selection(),Some(0));
 }
 
-#[test]
-fn clipboard_transfers_actual_payload_between_clients(){
+fn transfer_selection_payload(h:&mut Harness,a:&mut SelectionClient,b:&mut SelectionClient,source:u32,offer:u32,mime:&str,bytes:&[u8]){
     use std::{io::{IoSlice,IoSliceMut,Seek,SeekFrom},mem::MaybeUninit,os::fd::AsFd};
     use rustix::net::{sendmsg,recvmsg,SendAncillaryBuffer,SendAncillaryMessage,SendFlags,
         RecvAncillaryBuffer,RecvAncillaryMessage,RecvFlags};
-    let mut h=Harness::new();
-    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
-    a.focus(&mut h);let source=a.source("text/plain");a.select(&mut h,source);
-    b.focus(&mut h);let offer=b.selection().filter(|id|*id!=0).unwrap();
-    assert!(b.offered(offer,"text/plain"));a.wire.roundtrip(&mut h);a.wire.take();
     let mut sink=tempfile::tempfile().unwrap();
-    let payload=clipboard_string("text/plain");
+    let payload=clipboard_string(mime);
     let mut message=vec![];push(&mut message,offer);push(&mut message,(((payload.len()+8) as u32)<<16)|1);
     message.extend_from_slice(&payload);
     let mut storage=[MaybeUninit::uninit();rustix::cmsg_space!(ScmRights(1))];
@@ -575,9 +569,19 @@ fn clipboard_transfers_actual_payload_between_clients(){
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut writer=std::fs::File::from(handles.pop().unwrap());
-    writer.write_all(b"Atelier clipboard roundtrip").unwrap();drop(writer);
+    writer.write_all(bytes).unwrap();drop(writer);
     sink.seek(SeekFrom::Start(0)).unwrap();let mut copied=vec![];sink.read_to_end(&mut copied).unwrap();
-    assert_eq!(copied,b"Atelier clipboard roundtrip");
+    assert_eq!(copied,bytes);
+}
+
+#[test]
+fn clipboard_transfers_actual_payload_between_clients(){
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    a.focus(&mut h);let source=a.source("text/plain");a.select(&mut h,source);
+    b.focus(&mut h);let offer=b.selection().filter(|id|*id!=0).unwrap();
+    assert!(b.offered(offer,"text/plain"));a.wire.roundtrip(&mut h);a.wire.take();
+    transfer_selection_payload(&mut h,&mut a,&mut b,source,offer,"text/plain",b"Atelier clipboard roundtrip");
 }
 
 #[test]
@@ -604,4 +608,111 @@ fn drag_origin_must_match_active_implicit_grab(){
     assert!(pointer.current_focus().is_none(),"valid drag did not clear ordinary focus");
     pointer.button(&mut h.state,&ButtonEvent{button:272,state:ButtonState::Released,serial:SERIAL_COUNTER.next_serial(),time:3});
     assert!(!pointer.is_grabbed());
+}
+
+
+fn start_test_drag(h:&mut Harness,a:&mut SelectionClient)->u32{
+    use smithay::{backend::input::ButtonState,input::pointer::{MotionEvent,ButtonEvent}};
+    let pointer=h.state.seat.get_pointer().unwrap();
+    let serial=SERIAL_COUNTER.next_serial();
+    pointer.motion(&mut h.state,Some((a.surface.clone(),(0.0,0.0).into())),
+        &MotionEvent{location:(5.0,5.0).into(),serial,time:1});
+    pointer.button(&mut h.state,&ButtonEvent{button:272,state:ButtonState::Pressed,serial,time:2});
+    assert!(pointer.has_grab(serial));
+    let source=a.source("text/plain");
+    a.wire.words(source,2,&[1]); // wl_data_source.set_actions: copy
+    let raw:u32=serial.into();
+    a.wire.words(a.device,0,&[source,a.root,0,raw]);a.wire.roundtrip(h);
+    assert!(pointer.current_focus().is_none());
+    source
+}
+
+fn enter_test_drag(h:&mut Harness,b:&mut SelectionClient)->(u32,u32){
+    use smithay::input::pointer::MotionEvent;
+    let pointer=h.state.seat.get_pointer().unwrap();
+    b.wire.take();
+    pointer.motion(&mut h.state,Some((b.surface.clone(),(20.0,0.0).into())),
+        &MotionEvent{location:(25.0,5.0).into(),serial:SERIAL_COUNTER.next_serial(),time:3});
+    b.wire.roundtrip(h);
+    let enter=b.wire.events.iter().find(|e|e.object==b.device&&e.opcode==1).expect("drag enter");
+    let serial=word(&enter.payload,0);
+    assert_eq!(word(&enter.payload,4),b.root);
+    let offer=word(&enter.payload,16);
+    assert_ne!(offer,0);
+    assert!(b.offered(offer,"text/plain"));
+    assert!(b.wire.events.iter().any(|e|e.object==offer&&e.opcode==1&&word(&e.payload,0)==1));
+    (offer,serial)
+}
+
+fn accept_test_drag(h:&mut Harness,b:&mut SelectionClient,offer:u32,serial:u32,mime:&str){
+    let mut payload=vec![];push(&mut payload,serial);payload.extend_from_slice(&clipboard_string(mime));
+    b.wire.send(offer,0,&payload);
+    b.wire.words(offer,4,&[1,1]); // wl_data_offer.set_actions: copy, preferred copy
+    b.wire.roundtrip(h);
+    assert!(b.wire.events.iter().any(|e|e.object==offer&&e.opcode==2&&word(&e.payload,0)==1));
+}
+
+fn release_test_drag(h:&mut Harness){
+    use smithay::{backend::input::ButtonState,input::pointer::ButtonEvent};
+    let pointer=h.state.seat.get_pointer().unwrap();
+    pointer.button(&mut h.state,&ButtonEvent{button:272,state:ButtonState::Released,
+        serial:SERIAL_COUNTER.next_serial(),time:4});
+    assert!(!pointer.is_grabbed());
+}
+
+#[test]
+fn drag_copy_negotiates_transfers_and_finishes(){
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    let source=start_test_drag(&mut h,&mut a);
+    let (offer,serial)=enter_test_drag(&mut h,&mut b);
+    accept_test_drag(&mut h,&mut b,offer,serial,"text/plain");
+    b.wire.take();release_test_drag(&mut h);b.wire.roundtrip(&mut h);
+    assert!(b.wire.saw(b.device,4),"target missing drop");
+    a.wire.roundtrip(&mut h);
+    assert!(a.wire.saw(source,3),"source missing dnd_drop_performed");
+    assert!(a.wire.events.iter().any(|e|e.object==source&&e.opcode==5&&word(&e.payload,0)==1));
+    a.wire.take();
+    transfer_selection_payload(&mut h,&mut a,&mut b,source,offer,"text/plain",b"Atelier drag payload");
+    b.wire.words(offer,3,&[]);b.wire.roundtrip(&mut h); // finish
+    a.wire.roundtrip(&mut h);assert!(a.wire.saw(source,4),"source missing dnd_finished");
+    assert!(!a.wire.saw(source,2),"completed drag was cancelled");
+}
+
+#[test]
+fn drag_rejected_mime_or_left_target_cancels_without_drop(){
+    use smithay::input::pointer::MotionEvent;
+    for leave in [false,true]{
+        let mut h=Harness::new();
+        let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+        let source=start_test_drag(&mut h,&mut a);
+        let (offer,serial)=enter_test_drag(&mut h,&mut b);
+        accept_test_drag(&mut h,&mut b,offer,serial,if leave{"text/plain"}else{"application/x-unsupported"});
+        b.wire.take();
+        if leave{
+            let pointer=h.state.seat.get_pointer().unwrap();
+            pointer.motion(&mut h.state,None,&MotionEvent{location:(60.0,40.0).into(),
+                serial:SERIAL_COUNTER.next_serial(),time:4});
+            b.wire.roundtrip(&mut h);assert!(b.wire.saw(b.device,2),"missing drag leave");
+        }
+        release_test_drag(&mut h);b.wire.roundtrip(&mut h);
+        assert!(!b.wire.saw(b.device,4),"cancelled drag delivered a drop");
+        a.wire.roundtrip(&mut h);assert!(a.wire.saw(source,2),"source not cancelled");
+        assert!(!a.wire.saw(source,3));
+    }
+}
+
+#[test]
+fn clipboard_owner_disconnect_clears_on_next_focus(){
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    a.focus(&mut h);let source=a.source("text/plain");a.select(&mut h,source);
+    b.focus(&mut h);assert!(b.selection().is_some_and(|id|id!=0));
+    let root=a.surface.clone();drop(a);
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while root.is_alive(){h.step();assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(1));}
+    let keyboard=h.state.seat.get_keyboard().unwrap();
+    keyboard.set_focus(&mut h.state,None,SERIAL_COUNTER.next_serial());
+    b.wire.take();b.focus(&mut h);
+    assert_eq!(b.selection(),Some(0));
 }
