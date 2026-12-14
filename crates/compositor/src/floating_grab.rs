@@ -81,6 +81,15 @@ impl Atelier {
         pointer.set_grab(self,FloatingGrab{start,window,origin,initial,edges},serial,Focus::Clear);
     }
 
+    pub(super) fn cancel_floating_grab(&mut self,window:&Window){
+        self.resize_anchors.retain(|a|&a.window!=window);
+        if let Some(pointer)=self.seat.get_pointer(){
+            let matching=pointer.with_grab(|_,grab|grab.downcast_ref::<FloatingGrab>()
+                .is_some_and(|g|&g.window==window)).unwrap_or(false);
+            if matching{pointer.unset_grab(self,SERIAL_COUNTER.next_serial(),0);}
+        }
+    }
+
     pub(super) fn apply_resize_anchor(&mut self,window:&Window){
         let Some(index)=self.resize_anchors.iter().position(|a|&a.window==window)else{return;};
         let Some(surface)=window.toplevel()else{return;};
@@ -137,7 +146,7 @@ impl PointerGrab<Atelier> for FloatingGrab{
     fn start_data(&self)->&GrabStartData<Atelier>{&self.start}
     fn unset(&mut self,data:&mut Atelier){
         if self.edges.is_some(){
-            if let Some(surface)=self.window.toplevel().filter(|s|s.wl_surface().is_alive()){
+            if let Some(surface)=self.window.toplevel().filter(|s|s.alive()){
                 surface.with_pending_state(|s|s.states.unset(XdgState::Resizing));
                 let final_serial=surface.send_configure();
                 if let Some(anchor)=data.resize_anchors.iter_mut().find(|a|a.window==self.window){
