@@ -714,6 +714,18 @@ impl Dispatch<WlDataDevice,DataDeviceUserData> for Atelier{
     fn request(state:&mut Self,client:&Client,resource:&WlDataDevice,request:wl_data_device::Request,
         data:&DataDeviceUserData,dh:&DisplayHandle,init:&mut DataInit<'_,Self>){
         if !state.desktop_input_ready()&&matches!(&request,wl_data_device::Request::StartDrag{..}|wl_data_device::Request::SetSelection{..}){return;}
+        // Smithay 0.7 checks the implicit grab serial, but does not match the
+        // request's origin to the grab's starting surface in this path.
+        // Atelier has only a pointer seat today; touch drag must get its own
+        // equivalent validation when touch input is introduced.
+        if let wl_data_device::Request::StartDrag{origin,serial,..}=&request{
+            let valid=state.seat.get_pointer().is_some_and(|pointer|{
+                pointer.has_grab(Serial::from(*serial))&&
+                    pointer.grab_start_data().and_then(|data|data.focus)
+                        .is_some_and(|(surface,_)|surface==*origin)
+            });
+            if !valid{return;}
+        }
         <DataDeviceState as Dispatch<WlDataDevice,DataDeviceUserData,Self>>::request(state,client,resource,request,data,dh,init);
     }
     fn destroyed(state:&mut Self,client:ClientId,resource:&WlDataDevice,data:&DataDeviceUserData){
