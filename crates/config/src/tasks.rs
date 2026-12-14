@@ -2,7 +2,7 @@
 //! Local desktop-user interface, not an authorization boundary between apps.
 use anyhow::{bail,Result};
 use serde::{Deserialize,Serialize};
-use std::{io::Read,path::{Path,PathBuf},fs};
+use std::{io::Read,path::{Path,PathBuf},fs,os::unix::fs::{MetadataExt,OpenOptionsExt}};
 
 pub const MAX_WINDOWS:usize=128;
 pub const MAX_BYTES:u64=512*1024;
@@ -44,9 +44,17 @@ impl TaskSnapshot{
     }
     pub fn encode(&self)->Result<Vec<u8>>{self.validate()?;let bytes=serde_json::to_vec(self)?;if bytes.len() as u64>MAX_BYTES{bail!("task inventory too large");}Ok(bytes)}
     pub fn read(path:&Path)->Result<Self>{
-        let meta=fs::symlink_metadata(path)?;
-        if !meta.is_file()||meta.len()>MAX_BYTES{bail!("invalid inventory file");}
-        let mut bytes=Vec::new();fs::File::open(path)?.take(MAX_BYTES+1).read_to_end(&mut bytes)?;
+        // Validate the opened object, not metadata from a separate path lookup.
+        // Nonblocking open prevents a substituted FIFO from stalling the shell.
+        let file=fs::OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        let meta=file.metadata()?;
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        let uid=unsafe{libc::geteuid()};
+        if !meta.is_file()||meta.len()>MAX_BYTES||meta.uid()!=uid||meta.mode()&0o077!=0{
+            bail!("invalid inventory file");
+        }
+        let mut bytes=Vec::new();file.take(MAX_BYTES+1).read_to_end(&mut bytes)?;
         if bytes.len() as u64>MAX_BYTES{bail!("task inventory too large");}
         let state:Self=serde_json::from_slice(&bytes)?;state.validate()?;Ok(state)
     }
@@ -63,6 +71,26 @@ pub fn decode_activation(bytes:&[u8],session:[u8;16])->Option<u64>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn inventory_reads_only_private_regular_files(){
+        use std::{io::Write,os::unix::fs::{symlink,PermissionsExt}};
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("tasks");
+        let snapshot=TaskSnapshot{version:1,session:[1;16],truncated:false,fullscreen_active:None,windows:vec![]};
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).unwrap();
+        file.write_all(&snapshot.encode().unwrap()).unwrap();
+        drop(file);
+        assert_eq!(TaskSnapshot::read(&path).unwrap(),snapshot);
+        let alias=dir.path().join("alias");
+        symlink(&path,&alias).unwrap();
+        assert!(TaskSnapshot::read(&alias).is_err());
+        assert!(TaskSnapshot::read(dir.path()).is_err());
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(TaskSnapshot::read(&path).is_err());
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o600)).unwrap();
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_BYTES+1).unwrap();
+        assert!(TaskSnapshot::read(&path).is_err());
+    }
     #[test]
     fn requests_are_exact_and_session_bound(){
         let packet=activation([3;16],42);
