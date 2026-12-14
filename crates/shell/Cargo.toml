@@ -3,6 +3,7 @@ name = "atelier-shell"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 layer-panel = ["dep:gtk4-layer-shell"]
