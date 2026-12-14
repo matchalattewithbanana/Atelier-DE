@@ -80,6 +80,28 @@ mod tests {
         Rectangle::new((x,y).into(),(w,h).into())
     }
     #[test]
+    fn smithay_space_geometry_uses_logical_size_and_global_origin(){
+        use smithay::{output::Scale,reexports::wayland_server::Display,utils::Transform};
+        let display=Display::<crate::state::Atelier>::new().unwrap();
+        let mut state=crate::state::Atelier::new(&display.handle(),Default::default()).unwrap();
+        state.resize(1920,1080);
+        state.output.change_current_state(None,Some(Transform::Normal),Some(Scale::Integer(2)),Some((-960,100).into()));
+        state.space.map_output(&state.output,(-960,100));
+        let region=state.space.output_geometry(&state.output).unwrap();
+        assert_eq!(region,rect(-960,100,960,540));
+        assert_eq!(global_work_area(region,rect(0,24,960,516)),rect(-960,124,960,516));
+    }
+    #[test]
+    fn shrinking_single_output_reprojects_pointer_immediately(){
+        use smithay::reexports::wayland_server::Display;
+        let display=Display::<crate::state::Atelier>::new().unwrap();
+        let mut state=crate::state::Atelier::new(&display.handle(),Default::default()).unwrap();
+        state.resize(800,600);
+        state.pointer_position=(750.5,580.0).into();
+        state.resize(640,480);
+        assert_eq!(state.pointer_position,(639.0,479.0).into());
+    }
+    #[test]
     fn local_reservations_translate_to_global_logical_work_area(){
         let output=rect(-1280,100,1280,720);
         assert_eq!(global_work_area(output,rect(0,32,1280,688)),rect(-1280,132,1280,688));
