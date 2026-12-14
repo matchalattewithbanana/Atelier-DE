@@ -536,6 +536,21 @@ type NativeSlot=(
 /// Resources for one immutable native route. Never destroy framebuffer IDs
 /// in Drop: a lost seat, pending flip or changed route may leave them bound.
 /// Retirement is explicit and checked against current kernel ownership.
+/// Read-only inspection of a separately seat-opened descriptor. No
+/// framebuffer registration, modesetting, or page-flip submission.
+#[cfg(feature = "native-session")]
+pub(crate) fn inspect_reopened_descriptor(fd:&OwnedFd)->Result<crate::drm_topology::Snapshot<control::Mode>>{
+    use drm::{Device as _,ClientCapability};
+    let card=Card(fd);
+    card.set_client_capability(ClientCapability::UniversalPlanes,true)?;
+    card.set_client_capability(ClientCapability::Atomic,true)?;
+    let snapshot=observe_topology(&card)?;
+    if read_flip_batch(&card)?.unmatched_routes()!=0{
+        bail!("unexpected pending page-flip event on diagnostic descriptor");
+    }
+    Ok(snapshot)
+}
+
 #[cfg(feature = "native-session")]
 fn observe_topology(card:&Card<'_>)->Result<crate::drm_topology::Snapshot<control::Mode>>{
     let resources=card.resource_handles().context("observe DRM resources")?;
