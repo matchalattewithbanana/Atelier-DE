@@ -7,11 +7,6 @@ use smithay::{
 };
 use std::collections::HashSet;
 
-fn clamp_position(x: f64, y: f64, width: i32, height: i32) -> (f64, f64) {
-    (x.clamp(0.0, f64::from(width.saturating_sub(1).max(0))),
-     y.clamp(0.0, f64::from(height.saturating_sub(1).max(0))))
-}
-
 fn forward_key(state:&mut Atelier,code:smithay::input::keyboard::Keycode,key_state:KeyState,time:u32,desktop:bool,blocked:bool,intercepted:&mut HashSet<smithay::input::keyboard::Keycode>){
     let serial=SERIAL_COUNTER.next_serial();let pressed=key_state==KeyState::Pressed;
             if let Some(keyboard) = state.seat.get_keyboard() {
@@ -85,15 +80,13 @@ pub fn handle_input<B: InputBackend>(state: &mut Atelier, input: InputEvent<B>, 
             state.sync_input_boundary(time);
         }
         InputEvent::PointerMotion { event } => {
-            if let Some(region) = state.space.output_geometry(&state.output) {
-                let (x, y) = clamp_position(
-                    state.pointer_position.x + event.delta_x(),
-                    state.pointer_position.y + event.delta_y(),
-                    region.size.w, region.size.h,
-                );
-                state.pointer_position = (x, y).into();
+            let desired = (state.pointer_position.x + event.delta_x(),
+                           state.pointer_position.y + event.delta_y()).into();
+            let position = crate::output_geometry::project_pointer(desired,
+                state.space.outputs().filter_map(|output| state.space.output_geometry(output)));
+            if let Some(location) = position {
+                state.pointer_position = location;
                 let focus = state.input_pointer_focus();
-                let location = state.pointer_position;
                 if let Some(pointer) = state.seat.get_pointer() {
                     pointer.motion(state, focus, &MotionEvent { location, serial, time: event.time_msec() });
                     pointer.frame(state);
@@ -101,14 +94,16 @@ pub fn handle_input<B: InputBackend>(state: &mut Atelier, input: InputEvent<B>, 
             }
         }
         InputEvent::PointerMotionAbsolute { event } => {
+            // Absolute devices remain explicitly bound to the primary output.
             if let Some(region) = state.space.output_geometry(&state.output) {
-                let p=event.position_transformed(region.size);
-                state.pointer_position=clamp_position(p.x,p.y,region.size.w,region.size.h).into();
-                let focus = state.input_pointer_focus();
-                let location = state.pointer_position;
-                if let Some(pointer) = state.seat.get_pointer() {
-                    pointer.motion(state, focus, &MotionEvent { location, serial, time: event.time_msec() });
-                    pointer.frame(state);
+                let local = event.position_transformed(region.size);
+                if let Some(location) = crate::output_geometry::absolute_pointer(local, region) {
+                    state.pointer_position = location;
+                    let focus = state.input_pointer_focus();
+                    if let Some(pointer) = state.seat.get_pointer() {
+                        pointer.motion(state, focus, &MotionEvent { location, serial, time: event.time_msec() });
+                        pointer.frame(state);
+                    }
                 }
             }
         }
@@ -141,13 +136,3 @@ pub fn handle_input<B: InputBackend>(state: &mut Atelier, input: InputEvent<B>, 
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn relative_pointer_remains_inside_output() {
-        assert_eq!(clamp_position(-5.0, 999.0, 100, 80), (0.0, 79.0));
-        assert_eq!(clamp_position(12.5, 14.0, 100, 80), (12.5, 14.0));
-        assert_eq!(clamp_position(10.0, 10.0, 0, 0), (0.0, 0.0));
-    }
-}
