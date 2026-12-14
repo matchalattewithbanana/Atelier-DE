@@ -804,3 +804,52 @@ fn floating_move_requires_origin_serial_and_ends_on_release(){
     pointer.motion(&mut h.state,None,&MotionEvent{location:(start.0+80.0,start.1+60.0).into(),serial:SERIAL_COUNTER.next_serial(),time:5});
     assert_eq!(h.state.space.element_location(&window),Some((origin.x+40,origin.y+30).into()));
 }
+
+
+fn workspace_test_window(h:&mut Harness)->(Wire,smithay::desktop::Window,u32,u32){
+    let (mut w,client)=h.client_with_handle();
+    let compositor=w.bind("wl_compositor",4);let shell=w.bind("xdg_wm_base",1);
+    let root=w.surface(compositor);let xdg=w.id();w.words(shell,2,&[xdg,root]);
+    let top=w.id();w.words(xdg,1,&[top]);w.words(root,6,&[]);w.roundtrip(h);
+    let serial=word(&w.events.iter().rev().find(|e|e.object==xdg&&e.opcode==0).unwrap().payload,0);
+    w.words(xdg,4,&[serial]);let buffer=w.shm_buffer(100,80);w.attach_commit(root,buffer);w.roundtrip(h);
+    let surface=client.object_from_protocol_id(&h.display.handle(),root).unwrap();
+    let window=h.state.window_for_surface(&surface).unwrap();
+    (w,window,top,xdg)
+}
+
+#[test]
+fn workspace_switch_restores_remembered_focus_not_incidental_stacking(){
+    let mut h=Harness::new();h.state.resize(800,600);
+    let (_a,first,_,_)=workspace_test_window(&mut h);
+    let (_b,second,_,_)=workspace_test_window(&mut h);
+    h.state.focus(Some(first.clone()),SERIAL_COUNTER.next_serial());
+    h.state.space.raise_element(&second,false);
+    assert_eq!(h.state.focused.as_ref(),Some(&first));
+    h.state.select_workspace(1,false,SERIAL_COUNTER.next_serial());
+    assert!(h.state.space.elements().next().is_none());
+    assert!(h.state.focused.is_none());
+    h.state.select_workspace(0,false,SERIAL_COUNTER.next_serial());
+    assert_eq!(h.state.focused.as_ref(),Some(&first));
+    assert_eq!(h.state.active_workspace(),0);
+    assert_eq!(h.state.space.elements().count(),2);
+}
+
+#[test]
+fn moving_window_preserves_task_identity_and_floating_position(){
+    let mut h=Harness::new();h.state.resize(800,600);
+    let (_a,first,_,_)=workspace_test_window(&mut h);
+    let (_b,second,_,_)=workspace_test_window(&mut h);
+    let id=h.state.task_ids.iter().find(|(w,_)|w==&second).unwrap().1;
+    let position=h.state.space.element_location(&second).unwrap();
+    h.state.select_workspace(2,true,SERIAL_COUNTER.next_serial());
+    assert_eq!(h.state.active_workspace(),0);
+    assert_eq!(h.state.focused.as_ref(),Some(&first));
+    assert!(h.state.space.element_location(&second).is_none());
+    let snapshot=h.state.task_inventory([1;16]);
+    assert_eq!(snapshot.windows.iter().find(|w|w.id==id).unwrap().workspace,3);
+    h.state.select_workspace(2,false,SERIAL_COUNTER.next_serial());
+    assert_eq!(h.state.focused.as_ref(),Some(&second));
+    assert_eq!(h.state.space.element_location(&second),Some(position));
+    assert_eq!(h.state.task_ids.iter().find(|(w,_)|w==&second).unwrap().1,id);
+}

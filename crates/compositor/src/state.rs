@@ -79,8 +79,9 @@ pub struct Atelier {
     opening_fades:crate::motion::OpeningFades<Window>,
     appearance_monitor:Option<atelier_config::AppearanceMonitor>,
     next_task_id: u64,
-    active_workspace: usize,
-    parked: [Vec<(Window, Point<i32, Logical>)>; 4],
+    workspace_affinity: crate::workspace_affinity::Affinity<Output>,
+    parked: [Vec<(Window, Point<i32, Logical>)>; crate::workspace_affinity::WORKSPACE_COUNT],
+    remembered_focus: [Option<u64>; crate::workspace_affinity::WORKSPACE_COUNT],
     focused: Option<Window>,
     scene_dirty: bool,
     session_lock: crate::session_lock::Lifecycle<smithay::reexports::wayland_server::backend::ObjectId>,
@@ -107,6 +108,8 @@ impl Atelier {
         output.create_global::<Self>(display);
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
+        let mut workspace_affinity=crate::workspace_affinity::Affinity::new();
+        workspace_affinity.reconcile(std::slice::from_ref(&output));
         let appearance=atelier_config::appearance_path().and_then(|p|atelier_config::Appearance::load(&p)).unwrap_or_else(|error|{tracing::warn!(?error,"using default native appearance");Default::default()});
         Ok(Self {
             display: display.clone(),
@@ -118,7 +121,7 @@ impl Atelier {
             cursor_shapes:None,
             seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), grid_hints: Vec::new(), resize_anchors: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
             appearance_monitor:atelier_config::appearance_path().ok().map(atelier_config::AppearanceMonitor::new),
-            active_workspace: 0, parked: std::array::from_fn(|_| Vec::new()), focused: None, scene_dirty: true, session_lock:Default::default(),input_gate:Default::default(),restore_input:false,
+            workspace_affinity, parked: std::array::from_fn(|_| Vec::new()), remembered_focus: [None;crate::workspace_affinity::WORKSPACE_COUNT], focused: None, scene_dirty: true, session_lock:Default::default(),input_gate:Default::default(),restore_input:false,
             #[cfg(feature = "native-session")]
             lock_protocol:Default::default(),
         })
@@ -392,32 +395,48 @@ impl Atelier {
         }
     }
 
-    pub fn active_workspace(&self) -> usize { self.active_workspace }
+    pub fn active_workspace(&self) -> usize {
+        // The live backend still owns one output for the lifetime of the seat.
+        self.workspace_affinity.visible(&self.output).expect("primary output has a workspace")
+    }
 
     pub fn select_workspace(&mut self, target: usize, move_focused: bool, serial: Serial) {
         if !self.desktop_input_ready(){return;}
-        if target >= self.parked.len() || target == self.active_workspace { return; }
+        let active=self.active_workspace();
+        if target >= self.parked.len() || target == active { return; }
+        // Live multi-output mapping is not implemented; never switch to a
+        // workspace owned by another output through the single-output path.
+        if self.workspace_affinity.owner(target)!=Some(&self.output){return;}
         if self.seat.get_pointer().is_some_and(|p| p.is_grabbed()) || self.seat.get_keyboard().is_some_and(|k| k.is_grabbed()) { return; }
         if move_focused {
             let Some(window) = self.focused.clone() else { return; };
             let position = self.space.element_location(&window).unwrap_or((24, 24).into());
-            let id=self.task_ids.iter().find(|(w,_)|w==&window).map(|(_,id)|*id);
-            let placement=self.placement(&window).cloned();
-            self.unmap(&window);
-            if let Some(placement)=placement{self.placements.push(placement);}
-            if let Some(id)=id{self.task_ids.push((window.clone(),id));}
+            // Parking is not destruction: retain stable task identity and
+            // saved special placement instead of removing and recreating them.
+            self.cancel_floating_grab(&window);
+            self.opening_fades.cancel(&window);
+            self.space.unmap_elem(&window);
+            self.windows.retain(|candidate|candidate!=&window);
             window.set_activated(false);
-            if let Some(surface) = window.toplevel() { surface.send_pending_configure(); }
-            self.parked[target].push((window, position));
+            if let Some(surface)=window.toplevel(){surface.send_pending_configure();}
+            self.parked[target].push((window.clone(),position));
+            if let Some(id)=self.task_ids.iter().find(|(w,_)|w==&window).map(|(_,id)|*id){
+                self.remembered_focus[active]=None;
+                if self.remembered_focus[target].is_none(){self.remembered_focus[target]=Some(id);}
+            }
+            self.reflow();
+            let next=self.space.elements().next_back().cloned();
+            self.focus(next,serial);
             return;
         }
         self.opening_fades.clear();
+        self.remembered_focus[active]=self.focused.as_ref().and_then(|w|self.task_ids.iter().find(|(candidate,_)|candidate==w).map(|(_,id)|*id));
         self.focus(None, serial);
         // Preserve stacking and floating coordinates while removing every hidden window from rendering and hit testing.
         let outgoing: Vec<_> = self.space.elements().filter_map(|w| self.space.element_location(w).map(|p| (w.clone(), p))).collect();
         for (window, _) in &outgoing { self.space.unmap_elem(window); }
-        self.parked[self.active_workspace] = outgoing;
-        self.active_workspace = target;
+        self.parked[active] = outgoing;
+        self.workspace_affinity.activate(target);
         let incoming = std::mem::take(&mut self.parked[target]);
         self.windows.clear();
         for (window, position) in incoming {
@@ -425,7 +444,9 @@ impl Atelier {
             self.windows.push(window);
         }
         self.reflow();
-        let next = self.space.elements().next_back().cloned();
+        let next=self.remembered_focus[target].and_then(|id|self.task_ids.iter()
+            .find(|(w,key)|*key==id&&self.windows.contains(w)).map(|(w,_)|w.clone()))
+            .or_else(||self.space.elements().next_back().cloned());
         self.focus(next, serial);
         tracing::info!(workspace = target + 1, "workspace activated");
     }
@@ -435,7 +456,7 @@ impl Atelier {
         if !self.desktop_visible(){return TaskSnapshot{version:2,session,truncated:false,windows:vec![],fullscreen_active:Some(false)};}
         let mut windows=Vec::new();
         let mut truncated=false;
-        let all=self.windows.iter().map(|w|(self.active_workspace,w)).chain(
+        let all=self.windows.iter().map(|w|(self.active_workspace(),w)).chain(
             self.parked.iter().enumerate().flat_map(|(index,items)|items.iter().map(move |(w,_)|(index,w))));
         for (workspace,window) in all{
             let Some((_,id))=self.task_ids.iter().find(|(w,_)|w==window)else{continue;};
@@ -590,6 +611,9 @@ impl Atelier {
         self.cancel_floating_grab(window);
         self.scene_dirty = true;
         self.opening_fades.cancel(window);
+        if let Some(id)=self.task_ids.iter().find(|(candidate,_)|candidate==window).map(|(_,id)|*id){
+            for remembered in &mut self.remembered_focus{if *remembered==Some(id){*remembered=None;}}
+        }
         self.task_ids.retain(|(candidate,_)|candidate!=window);
         if let Some(surface)=window.toplevel(){self.placements.retain(|p|&p.surface!=surface);}
         for hidden in &mut self.parked { hidden.retain(|(candidate, _)| candidate != window); }
