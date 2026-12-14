@@ -7,6 +7,7 @@ use crate::{
     frame_queue::{FrameQueue,InputDamage},
     scene::SceneElement,
     session_lock::ProtectedFrame,
+    refresh_pacing::{RefreshPacing,FLIP_TIMEOUT},
 };
 use smithay::utils::{Physical,Rectangle};
 use std::time::{Duration,Instant};
@@ -30,17 +31,21 @@ pub(crate) struct OutputPresentation {
     metrics:FrameMetrics,
     pending:Option<Pending>,
     bounds:Rectangle<i32,Physical>,
+    pacing:RefreshPacing,
 }
 
 impl OutputPresentation {
-    pub(crate) fn new(bounds:Rectangle<i32,Physical>)->Self{
-        Self{queue:Default::default(),history:ClientDamage::new(),metrics:FrameMetrics::new("native"),pending:None,bounds}
+    pub(crate) fn new(bounds:Rectangle<i32,Physical>,refresh_mhz:i32)->Self{
+        Self{queue:Default::default(),history:ClientDamage::new(),metrics:FrameMetrics::new("native"),pending:None,bounds,pacing:RefreshPacing::new(refresh_mhz)}
     }
     pub(crate) fn next(&self)->Option<usize>{self.queue.next()}
     pub(crate) fn displayed(&self)->Option<usize>{self.queue.displayed()}
     pub(crate) fn pending(&self)->Option<usize>{self.queue.pending()}
-    pub(crate) fn timed_out(&self,limit:Duration)->bool{
-        self.pending.as_ref().is_some_and(|p|p.since.elapsed()>limit)
+    pub(crate) fn wait_budget(&self)->Duration{
+        self.pacing.wait_budget(self.next().is_some(),self.pending.as_ref().map(|p|p.since.elapsed()))
+    }
+    pub(crate) fn timed_out(&self)->bool{
+        self.pending.as_ref().is_some_and(|p|p.since.elapsed()>=FLIP_TIMEOUT)
     }
     pub(crate) fn invalidate(&mut self,change:InputDamage){
         match change{
@@ -107,8 +112,8 @@ mod tests{
     }
     #[test]
     fn two_outputs_keep_independent_pending_slots_and_protection(){
-        let mut a=OutputPresentation::new(bounds(1920,1080));
-        let mut b=OutputPresentation::new(bounds(1280,720));
+        let mut a=OutputPresentation::new(bounds(1920,1080),60_000);
+        let mut b=OutputPresentation::new(bounds(1280,720),60_000);
         let mut lock=Lifecycle::<u32>::default();
         assert!(lock.begin(1));
         let token=lock.protected_frame().unwrap();
@@ -123,8 +128,8 @@ mod tests{
     }
     #[test]
     fn history_invalidation_and_abandoned_render_do_not_advance_other_output(){
-        let mut a=OutputPresentation::new(bounds(100,80));
-        let mut b=OutputPresentation::new(bounds(200,150));
+        let mut a=OutputPresentation::new(bounds(100,80),60_000);
+        let mut b=OutputPresentation::new(bounds(200,150),60_000);
         submit(&mut a,None);a.completed();
         submit(&mut b,None);b.completed();
         a.invalidate(InputDamage::Cursor);
