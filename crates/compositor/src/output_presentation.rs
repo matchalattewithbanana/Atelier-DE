@@ -110,7 +110,7 @@ mod tests{
         let mut a=OutputPresentation::new(bounds(1920,1080));
         let mut b=OutputPresentation::new(bounds(1280,720));
         let mut lock=Lifecycle::<u32>::default();
-        assert!(lock.request(1));
+        assert!(lock.begin(1));
         let token=lock.protected_frame().unwrap();
         submit(&mut a,Some(token));submit(&mut b,None);
         assert_eq!(a.pending(),Some(0));assert_eq!(b.pending(),Some(0));
