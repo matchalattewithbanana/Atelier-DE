@@ -790,6 +790,7 @@ fn quarantine_protected(
     continuity:&crate::seat::SeatContinuity,
     event_loop:&mut smithay::reexports::calloop::EventLoop<'_,()>,
     running:&std::sync::atomic::AtomicBool,
+    hotplug:&crate::hotplug_watch::HotplugWatch,
 )->Result<()>{
     use smithay::backend::session::Session;
     use std::{sync::atomic::Ordering,time::Duration};
@@ -802,11 +803,17 @@ fn quarantine_protected(
         event_loop.dispatch(Duration::from_millis(100),&mut ())
             .map_err(|e|anyhow::anyhow!("dispatch quarantined seat events: {e}"))?;
         if !running.load(Ordering::SeqCst){break;}
+        // Removal/re-addition cannot establish continuity of this descriptor.
+        // Retain quarantine, but do not query or write the retired DRM device.
+        if hotplug.lost(){
+            if verified.take().is_some(){tracing::error!("protected scanout no longer verified: DRM device removed");}
+            continue;
+        }
         let epoch=continuity.recovery_epoch(session.is_active());
         if verified.is_some_and(|(e,_)|Some(e)!=epoch){verified=None;}
         // A verification is an observation, not permanent ownership.
         // Recheck while idle, without overwriting an external framebuffer.
-        if last_check.elapsed()>=Duration::from_millis(500){
+        if hotplug.take_change()||last_check.elapsed()>=Duration::from_millis(500){
             if let Some((_,id))=verified{
                 if let Err(error)=protected_route(card,route,id){
                     verified=None;
@@ -848,6 +855,7 @@ pub fn run_native(
     socket: &str,
     config: &atelier_config::Config,
     continuity:std::rc::Rc<crate::seat::SeatContinuity>,
+    hotplug:std::rc::Rc<crate::hotplug_watch::HotplugWatch>,
 ) -> Result<()> {
     use crate::{state::{Atelier, ClientState}, input_router::handle_input, frame_queue::InputDamage};
     use drm::{Device as _, ClientCapability};
@@ -864,7 +872,11 @@ pub fn run_native(
     let card = Card(fd);
     card.set_client_capability(ClientCapability::UniversalPlanes, true)?;
     card.set_client_capability(ClientCapability::Atomic, true)?;
+    event_loop.dispatch(Duration::ZERO,&mut ())
+        .map_err(|error|anyhow::anyhow!("dispatch initial seat and DRM events: {error}"))?;
     continuity.ensure(session.is_active())?;
+    if hotplug.lost(){bail!("selected DRM device disappeared before native startup");}
+    hotplug.take_change();
     let (route, original) = active_route(&card)?;
     let initial_topology=observe_topology(&card)?;
     if !initial_topology.single_active(u32::from(route.crtc)){
@@ -904,9 +916,10 @@ pub fn run_native(
         let event_dirty = Rc::clone(&input_dirty);
         let input_session = session.clone();
         let input_continuity=Rc::clone(&continuity);
+        let input_hotplug=Rc::clone(&hotplug);
         let mut intercepted = HashSet::new();
         let input_token = event_loop.handle().insert_source(crate::native_input::backend(session)?, move |event, _, _| {
-            if input_continuity.usable(input_session.is_active()) {
+            if input_continuity.usable(input_session.is_active())&&!input_hotplug.lost() {
                 let mut state=input_state.borrow_mut();
                 use smithay::backend::input::InputEvent;
                 let motion=matches!(&event,InputEvent::PointerMotion{..}|InputEvent::PointerMotionAbsolute{..});
@@ -929,7 +942,11 @@ pub fn run_native(
                     .map_err(|error| anyhow::anyhow!("dispatch native events: {error}"))?;
                 continuity.ensure(session.is_active())?;
 
-                if last_route_check.elapsed()>=Duration::from_millis(500){
+                if hotplug.lost(){
+                    output.topology.observe(None);
+                    bail!("selected DRM device removed or replaced; route generation retired");
+                }
+                if hotplug.take_change()||last_route_check.elapsed()>=Duration::from_millis(500){
                     output.verify_topology(&card)?;
                     last_route_check=Instant::now();
                     output.presentation.forget_history();
@@ -1031,9 +1048,10 @@ pub fn run_native(
         // Input source was removed above. No client dispatch or old flip
         // completion handling in quarantine; no automatic unlock/resume.
         state.borrow_mut().prepare_protected_recovery();
-        return quarantine_protected(&card,&output.route,owned,session,&continuity,event_loop,&running);
+        return quarantine_protected(&card,&output.route,owned,session,&continuity,event_loop,&running,&hotplug);
     }
     // Retirement never runs from Drop and refuses stale ownership.
+    if hotplug.lost(){output.topology.observe(None);}
     let cleanup=output.retire(&card,session,&continuity);
     if let Err(error)=&cleanup{
         if let Err(cause)=&outcome{eprintln!("Native session error: {cause:#}");}
