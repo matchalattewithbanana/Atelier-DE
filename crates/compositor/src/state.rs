@@ -24,6 +24,8 @@ use std::os::fd::OwnedFd;
 #[cfg(feature = "native-session")]
 #[path = "lock_protocol.rs"]
 mod lock_protocol;
+#[path = "floating_grab.rs"]
+mod floating_grab;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
 
 /// Fullscreen takes precedence over maximized; restore geometry belongs to
@@ -59,6 +61,7 @@ pub struct Atelier {
     layout: atelier_config::Layout,
     windows: Vec<Window>,
     grid_hints: Vec<(Window,crate::layout::SizeLimits)>,
+    resize_anchors: Vec<floating_grab::ResizeAnchor>,
     task_ids: Vec<(Window,u64)>,
     placements:Vec<Placement>,
     spacing:atelier_config::WindowSpacing,
@@ -113,7 +116,7 @@ impl Atelier {
             data_device: DataDeviceState::new::<Self>(display), clipboard_source: None, _outputs: OutputManagerState::new_with_xdg_output::<Self>(display),
             #[cfg(feature = "native-session")]
             cursor_shapes:None,
-            seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), grid_hints: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
+            seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), grid_hints: Vec::new(), resize_anchors: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
             appearance_monitor:atelier_config::appearance_path().ok().map(atelier_config::AppearanceMonitor::new),
             active_workspace: 0, parked: std::array::from_fn(|_| Vec::new()), focused: None, scene_dirty: true, session_lock:Default::default(),input_gate:Default::default(),restore_input:false,
             #[cfg(feature = "native-session")]
@@ -301,6 +304,7 @@ impl Atelier {
 
     fn set_placement(&mut self,surface:ToplevelSurface,fullscreen:bool,enabled:bool){
         let window=self.window_for_surface(surface.wl_surface());
+        if let Some(window)=&window{self.cancel_floating_grab(window);}
         let Some(mode)=self.output.current_mode()else{return;};
         let zone=layer_map_for_output(&self.output).non_exclusive_zone();
         let index=self.placements.iter().position(|p|p.surface==surface);
@@ -553,6 +557,7 @@ impl Atelier {
     }
 
     fn unmap(&mut self, window: &Window) {
+        self.cancel_floating_grab(window);
         self.scene_dirty = true;
         self.opening_fades.cancel(window);
         self.task_ids.retain(|(candidate,_)|candidate!=window);
@@ -610,6 +615,7 @@ impl CompositorHandler for Atelier {
             if let Some(window) = existing {
                 if mapped {
                     window.on_commit();
+                    if surface==&root{self.apply_resize_anchor(&window);}
                     // Hints are double-buffered; only committed changes in an
                     // active normal grid window require another layout pass.
                     if self.grid_hints.iter().any(|(candidate,old)|candidate==&window&&*old!=Self::size_limits(&window)){
@@ -676,6 +682,13 @@ impl XdgShellHandler for Atelier {
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
         surface.with_pending_state(|state| { state.geometry = positioner.get_geometry(); });
         surface.send_repositioned(token);
+    }
+    fn move_request(&mut self,surface:ToplevelSurface,seat:WlSeat,serial:Serial){
+        self.begin_floating_grab(surface,seat,serial,None);
+    }
+    fn resize_request(&mut self,surface:ToplevelSurface,seat:WlSeat,serial:Serial,
+        edges:smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge){
+        self.begin_floating_grab(surface,seat,serial,Some(edges));
     }
     fn fullscreen_request(&mut self,surface:ToplevelSurface,_:Option<WlOutput>){self.set_placement(surface,true,true);}
     fn unfullscreen_request(&mut self,surface:ToplevelSurface){self.set_placement(surface,true,false);}
