@@ -80,7 +80,8 @@ pub struct Atelier {
     appearance_monitor:Option<atelier_config::AppearanceMonitor>,
     next_task_id: u64,
     active_workspace: usize,
-    parked: [Vec<(Window, Point<i32, Logical>)>; 4],
+    parked: [Vec<(Window, Point<i32, Logical>)>; crate::workspace_affinity::WORKSPACE_COUNT],
+    remembered_focus: [Option<u64>; crate::workspace_affinity::WORKSPACE_COUNT],
     focused: Option<Window>,
     scene_dirty: bool,
     session_lock: crate::session_lock::Lifecycle<smithay::reexports::wayland_server::backend::ObjectId>,
@@ -118,7 +119,7 @@ impl Atelier {
             cursor_shapes:None,
             seat, space, output, popups: PopupManager::default(), pointer_position: (0.0, 0.0).into(), cursor_status: CursorImageStatus::default_named(), cascade: 0, pending: Vec::new(), layout, windows: Vec::new(), grid_hints: Vec::new(), resize_anchors: Vec::new(), task_ids:Vec::new(), next_task_id:1, placements:Vec::new(), spacing:appearance.window_spacing,border:appearance.window_border,shadow:appearance.window_shadow,corner_radius:appearance.window_corner_radius,window_rules:appearance.window_rules,backdrop_blur:appearance.backdrop_blur,panel_backdrop_blur:appearance.panel_backdrop_blur,dock_backdrop_blur:appearance.dock_backdrop_blur,widget_backdrop_blur:appearance.widget_backdrop_blur,shell_radius:appearance.button_radius,transparency:appearance.transparency,motion:appearance.motion,opening_fades:Default::default(),
             appearance_monitor:atelier_config::appearance_path().ok().map(atelier_config::AppearanceMonitor::new),
-            active_workspace: 0, parked: std::array::from_fn(|_| Vec::new()), focused: None, scene_dirty: true, session_lock:Default::default(),input_gate:Default::default(),restore_input:false,
+            active_workspace: 0, parked: std::array::from_fn(|_| Vec::new()), remembered_focus: [None;crate::workspace_affinity::WORKSPACE_COUNT], focused: None, scene_dirty: true, session_lock:Default::default(),input_gate:Default::default(),restore_input:false,
             #[cfg(feature = "native-session")]
             lock_protocol:Default::default(),
         })
@@ -401,17 +402,26 @@ impl Atelier {
         if move_focused {
             let Some(window) = self.focused.clone() else { return; };
             let position = self.space.element_location(&window).unwrap_or((24, 24).into());
-            let id=self.task_ids.iter().find(|(w,_)|w==&window).map(|(_,id)|*id);
-            let placement=self.placement(&window).cloned();
-            self.unmap(&window);
-            if let Some(placement)=placement{self.placements.push(placement);}
-            if let Some(id)=id{self.task_ids.push((window.clone(),id));}
+            // Parking is not destruction: retain stable task identity and
+            // saved special placement instead of removing and recreating them.
+            self.cancel_floating_grab(&window);
+            self.opening_fades.cancel(&window);
+            self.space.unmap_elem(&window);
+            self.windows.retain(|candidate|candidate!=&window);
             window.set_activated(false);
-            if let Some(surface) = window.toplevel() { surface.send_pending_configure(); }
-            self.parked[target].push((window, position));
+            if let Some(surface)=window.toplevel(){surface.send_pending_configure();}
+            self.parked[target].push((window.clone(),position));
+            if let Some(id)=self.task_ids.iter().find(|(w,_)|w==&window).map(|(_,id)|*id){
+                self.remembered_focus[self.active_workspace]=None;
+                if self.remembered_focus[target].is_none(){self.remembered_focus[target]=Some(id);}
+            }
+            self.reflow();
+            let next=self.space.elements().next_back().cloned();
+            self.focus(next,serial);
             return;
         }
         self.opening_fades.clear();
+        self.remembered_focus[self.active_workspace]=self.focused.as_ref().and_then(|w|self.task_ids.iter().find(|(candidate,_)|candidate==w).map(|(_,id)|*id));
         self.focus(None, serial);
         // Preserve stacking and floating coordinates while removing every hidden window from rendering and hit testing.
         let outgoing: Vec<_> = self.space.elements().filter_map(|w| self.space.element_location(w).map(|p| (w.clone(), p))).collect();
@@ -425,7 +435,9 @@ impl Atelier {
             self.windows.push(window);
         }
         self.reflow();
-        let next = self.space.elements().next_back().cloned();
+        let next=self.remembered_focus[target].and_then(|id|self.task_ids.iter()
+            .find(|(w,key)|*key==id&&self.windows.contains(w)).map(|(w,_)|w.clone()))
+            .or_else(||self.space.elements().next_back().cloned());
         self.focus(next, serial);
         tracing::info!(workspace = target + 1, "workspace activated");
     }
@@ -578,6 +590,9 @@ impl Atelier {
         self.cancel_floating_grab(window);
         self.scene_dirty = true;
         self.opening_fades.cancel(window);
+        if let Some(id)=self.task_ids.iter().find(|(candidate,_)|candidate==window).map(|(_,id)|*id){
+            for remembered in &mut self.remembered_focus{if *remembered==Some(id){*remembered=None;}}
+        }
         self.task_ids.retain(|(candidate,_)|candidate!=window);
         if let Some(surface)=window.toplevel(){self.placements.retain(|p|&p.surface!=surface);}
         for hidden in &mut self.parked { hidden.retain(|(candidate, _)| candidate != window); }
