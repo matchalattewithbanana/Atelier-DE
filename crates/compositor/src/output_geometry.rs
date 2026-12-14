@@ -53,11 +53,44 @@ pub(crate) fn absolute_pointer(
     )
 }
 
+/// Translate the layer-shell's output-local non-exclusive zone into global
+/// logical space. Clip to the actual output, including empty reservations,
+/// and use widened arithmetic so hostile margins cannot overflow the sum.
+pub(crate) fn global_work_area(
+    output: Rectangle<i32, Logical>,
+    local: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    fn axis(origin:i32, extent:i32, start:i32, length:i32)->(i32,i32){
+        let extent=i64::from(extent.max(0));
+        let start=i64::from(start);
+        let end=(start+i64::from(length.max(0))).clamp(0,extent);
+        let start=start.clamp(0,extent);
+        let position=(i64::from(origin)+start).clamp(i64::from(i32::MIN),i64::from(i32::MAX)) as i32;
+        (position,(end-start).max(0) as i32)
+    }
+    let (x,w)=axis(output.loc.x,output.size.w,local.loc.x,local.size.w);
+    let (y,h)=axis(output.loc.y,output.size.h,local.loc.y,local.size.h);
+    Rectangle::new((x,y).into(),(w,h).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn rect(x:i32,y:i32,w:i32,h:i32)->Rectangle<i32,Logical>{
         Rectangle::new((x,y).into(),(w,h).into())
+    }
+    #[test]
+    fn local_reservations_translate_to_global_logical_work_area(){
+        let output=rect(-1280,100,1280,720);
+        assert_eq!(global_work_area(output,rect(0,32,1280,688)),rect(-1280,132,1280,688));
+        assert_eq!(global_work_area(output,rect(20,0,1260,700)),rect(-1260,100,1260,700));
+    }
+    #[test]
+    fn reserved_areas_clip_and_do_not_overflow(){
+        let output=rect(-100,20,100,80);
+        assert_eq!(global_work_area(output,rect(-10,-5,200,200)),output);
+        assert_eq!(global_work_area(output,rect(0,80,100,10)),rect(-100,100,100,0));
+        assert_eq!(global_work_area(output,rect(i32::MAX,0,i32::MAX,80)),rect(0,20,0,80));
     }
     #[test]
     fn single_output_retains_previous_clamp_behavior(){
