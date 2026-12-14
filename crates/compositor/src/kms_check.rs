@@ -442,16 +442,22 @@ pub fn present_test(fd: &OwnedFd, mut poll_session: impl FnMut() -> Result<bool>
 
 
 #[cfg(feature = "native-session")]
-fn flip_completed(card: &Card<'_>, crtc: control::crtc::Handle) -> Result<bool> {
+fn read_flip_batch(card:&Card<'_>)->Result<crate::drm_events::FlipBatch>{
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
-    let mut fds = [PollFd::new(card, PollFlags::IN)];
-    let immediately = Timespec { tv_sec: 0, tv_nsec: 0 };
-    poll(&mut fds, Some(&immediately)).context("poll DRM event descriptor")?;
-    let flags = fds[0].revents();
-    if flags.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) { bail!("DRM event descriptor failed"); }
-    if !flags.contains(PollFlags::IN) { return Ok(false); }
-    let events = card.receive_events().context("read DRM events")?;
-    Ok(events.into_iter().any(|event| matches!(event, control::Event::PageFlip(flip) if flip.crtc == crtc)))
+    let mut batch=crate::drm_events::FlipBatch::default();
+    let mut fds=[PollFd::new(card,PollFlags::IN)];
+    let immediately=Timespec{tv_sec:0,tv_nsec:0};
+    poll(&mut fds,Some(&immediately)).context("poll DRM event descriptor")?;
+    let flags=fds[0].revents();
+    if flags.intersects(PollFlags::ERR|PollFlags::HUP|PollFlags::NVAL){bail!("DRM event descriptor failed");}
+    if flags.contains(PollFlags::IN){
+        for event in card.receive_events().context("read DRM events")?{
+            if let control::Event::PageFlip(flip)=event{
+                batch.record(u32::from(flip.crtc));
+            }
+        }
+    }
+    Ok(batch)
 }
 
 // Recovery must not overwrite a framebuffer installed by another owner.
@@ -706,7 +712,7 @@ pub fn run_native(
     config: &atelier_config::Config,
     continuity:std::rc::Rc<crate::seat::SeatContinuity>,
 ) -> Result<()> {
-    use crate::{state::{Atelier, ClientState}, input_router::handle_input, frame_queue::{FrameQueue,InputDamage}};
+    use crate::{state::{Atelier, ClientState}, input_router::handle_input, frame_queue::InputDamage, output_presentation::OutputPresentation};
     use drm::{Device as _, ClientCapability};
     use smithay::{
         backend::{
@@ -743,8 +749,7 @@ pub fn run_native(
 
     let (mut renderer,mut allocator)=native_graphics(fd)?;
     let mut slots = Vec::new();
-    let mut queue = FrameQueue::default();
-    let mut client_damage=crate::client_damage::ClientDamage::new();
+    let mut presentation=OutputPresentation::new(output_damage);
     let mut shaders=crate::scene::SceneShaders::default();
     let mut cursor_theme=crate::native_cursor::CursorTheme::load(&mut renderer);
 
@@ -782,36 +787,41 @@ pub fn run_native(
         let result = (|| -> Result<()> {
             let started = Instant::now();
             let color = config.theme.background();
-            let mut metrics = crate::frame_metrics::FrameMetrics::new("native");
-            let mut pending_since: Option<Instant> = None;
-            let mut pending_protected_frame=None;
             let mut last_route_check = Instant::now();
             println!("Atelier native ready: WAYLAND_DISPLAY={socket}");
-            while running.load(Ordering::SeqCst) || queue.pending().is_some() {
-                metrics.report_due();
+            while running.load(Ordering::SeqCst) || presentation.pending().is_some() {
+                presentation.report_due();
                 event_loop.dispatch(Duration::from_millis(8), &mut ())
                     .map_err(|error| anyhow::anyhow!("dispatch native events: {error}"))?;
                 continuity.ensure(session.is_active())?;
 
-                // A completed flip, not submission, releases the old buffer and timestamps clients.
-                if let Some(slot)=queue.pending(){
-                    if flip_completed(&card, route.crtc)? {
+                // Read once even when idle. Never retain an event for a
+                // later submission or let another CRTC release this slot.
+                let mut flips=read_flip_batch(&card)?;
+                let pending=presentation.pending();
+                let completed=flips.take_completion(u32::from(route.crtc),pending.is_some())
+                    .map_err(|error|anyhow::anyhow!("unexpected native page-flip sequence: {error:?}"))?;
+                if flips.unmatched_routes()!=0{
+                    tracing::debug!(routes=flips.unmatched_routes(),"ignoring page flips outside the current native route");
+                }
+                if completed{
                     continuity.ensure(session.is_active())?;
-                    // Never acknowledge a protected flip merely because an
-                    // event for this CRTC arrived. Verify the presented FB
-                    // and every active plane before notifying the lock owner.
+                    let slot=pending.expect("completion requires a pending slot");
+                    let expected=u64::from(u32::from(slots[slot].1));
+                    // Verify framebuffer ownership on ordinary as well as
+                    // protected completions before releasing the previous slot.
                     if !state.borrow().desktop_visible(){
-                        protected_route(&card,&route,u64::from(u32::from(slots[slot].1)))?;
+                        protected_route(&card,&route,expected)?;
+                    }else if property(&card,route.plane,"FB_ID")?.1!=expected{
+                        bail!("native page flip did not match the pending framebuffer");
                     }
-                    queue.completed();
-                    metrics.flip_completed(pending_since.take());
-                    let mut state = state.borrow_mut();
-                    if let Some(frame)=pending_protected_frame.take(){state.protected_frame_presented(frame);}
+                    let protected=presentation.completed().expect("verified pending flip");
+                    let mut state=state.borrow_mut();
+                    if let Some(frame)=protected{state.protected_frame_presented(frame);}
                     state.send_frames(started.elapsed());
                     state.send_cursor_frames(started.elapsed());
-                    }
                 }
-                if pending_since.is_some_and(|since| since.elapsed() > Duration::from_secs(1)) {
+                if presentation.timed_out(Duration::from_secs(1)) {
                     bail!("timed out waiting for native page flip");
                 }
                 if last_route_check.elapsed() >= Duration::from_millis(500) {
@@ -823,8 +833,7 @@ pub fn run_native(
                     }
                     last_route_check = Instant::now();
                     // Periodic conservative baseline, without forcing idle flips.
-                    queue.forget_damage_history();
-                    client_damage.reset();
+                    presentation.forget_history();
                 }
                 if !running.load(Ordering::SeqCst) {
                     server.flush_clients()?;
@@ -834,31 +843,25 @@ pub fn run_native(
                     if let Err(error) = server.handle().insert_client(stream, Arc::new(ClientState::default())) {
                         tracing::warn!(?error, "native client connection failed");
                     }
-                    queue.invalidate();
+                    presentation.invalidate(InputDamage::Scene);
                 }
-                match input_dirty.replace(InputDamage::None){
-                    InputDamage::None=>{},
-                    InputDamage::Cursor=>queue.invalidate_cursor(),
-                    InputDamage::Scene=>queue.invalidate(),
-                }
+                presentation.invalidate(input_dirty.replace(InputDamage::None));
                 {
                     let mut state = state.borrow_mut();
                     workspace_control.poll(&mut state, started.elapsed().as_millis() as u32)?;
                     // Conservative scene invalidation: a client request may alter content,
                     // stacking, regions or frame callbacks. Idle sessions do not submit.
-                    if server.dispatch_clients(&mut *state)? > 0 { queue.invalidate(); }
+                    if server.dispatch_clients(&mut *state)? > 0 { presentation.invalidate(InputDamage::Scene); }
                     state.sync_input_boundary(started.elapsed().as_millis() as u32);
                     state.popups.cleanup();
                     state.space.refresh();
-                    if state.take_scene_dirty() { queue.invalidate(); }
+                    if state.take_scene_dirty() { presentation.invalidate(InputDamage::Scene); }
                 }
                 server.flush_clients()?;
-                if cursor_theme.animation_due(started.elapsed()){queue.invalidate_cursor();}
-                let Some(next) = queue.next() else { continue; };
-                let mut timing = metrics.begin_frame();
-                let cursor_bounds;
-                let snapshot;
-                let custom_cursor;
+                if cursor_theme.animation_due(started.elapsed()){presentation.invalidate(InputDamage::Cursor);}
+                let Some(next) = presentation.next() else { continue; };
+                let mut timing = presentation.begin_frame();
+                let prepared;
                 let protected_frame;
                 {
                     let state = state.borrow();
@@ -867,20 +870,9 @@ pub fn run_native(
                     let mut target = renderer.bind(&mut slots[next].2).map_err(|error| anyhow::anyhow!("bind native framebuffer: {error}"))?;
                     let elements = crate::scene::elements(&state,&mut renderer,&mut shaders,color)?;
                     let cursor=crate::native_cursor::NativeCursor::prepare(&state,&mut renderer,size,&mut cursor_theme,started.elapsed());
-                    let bounds=cursor.bounds();
-                    custom_cursor=!desktop_visible||bounds.is_none();
-                    cursor_bounds=bounds.unwrap_or(output_damage);
-                    let damage=if !custom_cursor{
-                        let fallback=queue.damage(next,output_damage,cursor_bounds);
-                        snapshot=client_damage.capture(&elements,cursor_bounds);
-                        client_damage.damage(next,output_damage,fallback,snapshot.as_ref(),&elements)
-                    }else{
-                        // Uncertain cursor geometry cannot establish a retained baseline.
-                        queue.forget_damage_history();
-                        client_damage.reset();
-                        snapshot=None;
-                        output_damage
-                    };
+                    let bounds=if desktop_visible{cursor.bounds()}else{None};
+                    prepared=presentation.prepare_damage(next,&elements,bounds);
+                    let damage=prepared.region;
                     timing.repaint(damage,output_damage);
                     timing.scene_ready();
                     let mut frame = renderer.render(&mut target, size, Transform::Normal)
@@ -893,7 +885,7 @@ pub fn run_native(
                 }
                 timing.render_ready();
                 continuity.ensure(session.is_active())?;
-                let expected = queue.displayed().map(|slot| u64::from(u32::from(slots[slot].1))).unwrap_or(original);
+                let expected = presentation.displayed().map(|slot| u64::from(u32::from(slots[slot].1))).unwrap_or(original);
                 if !state.borrow().desktop_visible(){
                     protected_route(&card,&route,expected)?;
                 }else if property(&card, route.plane, "FB_ID")?.1 != expected {
@@ -902,12 +894,7 @@ pub fn run_native(
                 let request = framebuffer_request(&card, route.plane, u64::from(u32::from(slots[next].1)))?;
                 card.atomic_commit(control::AtomicCommitFlags::NONBLOCK | control::AtomicCommitFlags::PAGE_FLIP_EVENT, request)
                     .context("queue native page flip")?;
-                queue.submitted(next,cursor_bounds);
-                if custom_cursor{queue.forget_damage_history();}
-                client_damage.submitted(next,snapshot);
-                pending_protected_frame=protected_frame;
-                pending_since = Some(Instant::now());
-                metrics.submitted(timing);
+                presentation.submitted(prepared,protected_frame,timing);
             }
             Ok(())
         })();
@@ -934,7 +921,7 @@ pub fn run_native(
     }
     let owned:Vec<u64>=slots.iter().map(|(_,fb,_)|u64::from(u32::from(*fb))).collect();
     if !owned.is_empty(){
-        if let Err(error)=recover_scanout(&card,&route,original,&owned,continuity.usable(session.is_active()),queue.pending().is_some()){
+        if let Err(error)=recover_scanout(&card,&route,original,&owned,continuity.usable(session.is_active()),presentation.pending().is_some()){
             if let Err(cause)=&outcome{eprintln!("Native session error: {cause:#}");}
             return Err(error.context("native recovery incomplete; seat release follows"));
         }
