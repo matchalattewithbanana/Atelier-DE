@@ -73,11 +73,49 @@ pub(crate) fn global_work_area(
     Rectangle::new((x,y).into(),(w,h).into())
 }
 
+/// Choose one callback owner for a surface tree that spans outputs.
+/// Largest visible bounding-box area wins; ties use mapped output order.
+/// No output is chosen for a completely offscreen tree. This is a geometry
+/// policy, not a measurement of actual unoccluded scanout pixels.
+pub(crate) fn primary_for_rect<O>(
+    rect:Rectangle<i32,Logical>,
+    outputs:impl IntoIterator<Item=(O,Rectangle<i32,Logical>)>,
+)->Option<O>{
+    fn overlap(a:i32,aw:i32,b:i32,bw:i32)->i64{
+        let start=i64::from(a).max(i64::from(b));
+        let end=(i64::from(a)+i64::from(aw.max(0))).min(i64::from(b)+i64::from(bw.max(0)));
+        (end-start).max(0)
+    }
+    let mut best=0;
+    let mut chosen=None;
+    for (output,region) in outputs{
+        let area=overlap(rect.loc.x,rect.size.w,region.loc.x,region.size.w)
+            *overlap(rect.loc.y,rect.size.h,region.loc.y,region.size.h);
+        if area>best{best=area;chosen=Some(output);}
+    }
+    chosen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn rect(x:i32,y:i32,w:i32,h:i32)->Rectangle<i32,Logical>{
         Rectangle::new((x,y).into(),(w,h).into())
+    }
+    #[test]
+    fn callback_owner_is_largest_overlap_and_ties_are_stable(){
+        let regions=[("left",rect(-100,0,100,100)),("right",rect(0,0,100,100))];
+        assert_eq!(primary_for_rect(rect(-20,10,80,50),regions),Some("right"));
+        assert_eq!(primary_for_rect(rect(-60,10,80,50),regions),Some("left"));
+        assert_eq!(primary_for_rect(rect(-40,10,80,50),regions),Some("left"));
+        assert_eq!(primary_for_rect(rect(200,10,80,50),regions),None);
+        assert_eq!(primary_for_rect(rect(-20,10,0,50),regions),None);
+    }
+    #[test]
+    fn callback_owner_handles_large_coordinates_without_overflow(){
+        let r=rect(i32::MAX-10,0,100,100);
+        assert_eq!(primary_for_rect(r,[(1,r)]),Some(1));
+        assert_eq!(primary_for_rect(r,[(1,rect(i32::MIN,0,100,100))]),None);
     }
     #[test]
     fn smithay_space_geometry_uses_logical_size_and_global_origin(){
