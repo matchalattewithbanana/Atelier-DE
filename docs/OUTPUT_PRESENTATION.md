@@ -1,0 +1,7 @@
+# Output presentation ownership
+
+The native loop now owns an OutputPresentation instance per existing scanout. It groups the two retained-slot scheduler, physical damage bounds, optional client damage snapshots, bounded frame metrics and pending presentation metadata. This prevents a future second scanout from sharing slot history, timing or protected-frame tokens with the first.
+
+Only successful atomic submission advances the slot/history state. A completion must still be matched to the native route's CRTC and pass existing protected framebuffer/plane verification before releasing the slot or delivering its captured token. The abstraction does not route kernel events, allocate buffers or perform modesetting. A missing/custom cursor or protected scene forces a full repaint; periodic history invalidation does not wake idle scanout. Existing cleanup, seat continuity and quarantine paths are retained. Tests exercise two independent instances, unexpected completion, abandoned render and history isolation.
+
+Scope: current single-output native backend only; nested backend unchanged. Metrics format is unchanged and still identifies the backend, not individual output IDs. Do not enable multiple live instances in one session until kernel event demultiplexing, per-output buffer ownership, aggregate protection barrier, renderer clipping/scale and callback routing are implemented. Physical acceptance remains required.
