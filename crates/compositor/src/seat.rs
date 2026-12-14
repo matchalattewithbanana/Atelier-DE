@@ -94,7 +94,27 @@ pub fn check(kind: Check) -> Result<()> {
         #[cfg(feature = "native-input")]
         Check::Input => unreachable!("input handled before DRM acquisition"),
         #[cfg(feature = "native-session")]
-        Check::Native { socket, config } => crate::kms_check::run_native(&fd, &session, &mut event_loop, &socket, &config, Rc::clone(&continuity)),
+        Check::Native { socket, config } => (|| -> Result<()> {
+            use smithay::backend::udev::UdevEvent;
+            use crate::hotplug_watch::{HotplugWatch,Notice};
+            use anyhow::Context;
+            let selected=udev.device_list().find(|(_,path)|*path==device.as_path())
+                .map(|(id,_)|id).context("selected DRM device disappeared from inventory")?;
+            let actual=rustix::fs::fstat(&fd).context("identify seat-owned DRM descriptor")?.st_rdev;
+            if actual!=selected{bail!("seat-owned descriptor differs from selected DRM device");}
+            let watch=Rc::new(HotplugWatch::new(selected as u64));
+            let observer=Rc::clone(&watch);
+            let token=event_loop.handle().insert_source(udev,move |event,_,_|{
+                match event{
+                    UdevEvent::Added{device_id,..}=>observer.observe(device_id as u64,Notice::Added),
+                    UdevEvent::Changed{device_id}=>observer.observe(device_id as u64,Notice::Changed),
+                    UdevEvent::Removed{device_id}=>observer.observe(device_id as u64,Notice::Removed),
+                }
+            }).map_err(|error|anyhow::anyhow!("register DRM hotplug monitor: {error}"))?;
+            let result=crate::kms_check::run_native(&fd,&session,&mut event_loop,&socket,&config,Rc::clone(&continuity),watch);
+            event_loop.handle().remove(token);
+            result
+        })(),
         #[cfg(feature = "native-gbm")]
         Check::Gbm => crate::gbm_check::check(&fd, false),
         #[cfg(feature = "native-gbm")]
