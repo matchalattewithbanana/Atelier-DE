@@ -707,16 +707,28 @@ fn drag_rejected_mime_or_left_target_cancels_without_drop(){
 }
 
 #[test]
-fn clipboard_owner_disconnect_clears_on_next_focus(){
+fn clipboard_owner_disconnect_clears_focused_receiver(){
     let mut h=Harness::new();
     let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
     a.focus(&mut h);let source=a.source("text/plain");a.select(&mut h,source);
     b.focus(&mut h);assert!(b.selection().is_some_and(|id|id!=0));
-    let root=a.surface.clone();drop(a);
-    let deadline=Instant::now()+Duration::from_secs(3);
-    while root.is_alive(){h.step();assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(1));}
-    let keyboard=h.state.seat.get_keyboard().unwrap();
-    keyboard.set_focus(&mut h.state,None,SERIAL_COUNTER.next_serial());
-    b.wire.take();b.focus(&mut h);
+    b.wire.take();drop(a);
+    let device=b.device;
+    b.wire.wait(&mut h,|events|events.iter().any(|e|e.object==device&&e.opcode==5&&word(&e.payload,0)==0));
     assert_eq!(b.selection(),Some(0));
+}
+
+#[test]
+fn destroying_replaced_source_does_not_clear_current_clipboard(){
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    a.focus(&mut h);let first=a.source("text/plain");a.select(&mut h,first);
+    b.focus(&mut h);let second=b.source("text/html");b.select(&mut h,second);
+    b.wire.take();a.wire.words(first,1,&[]);a.wire.roundtrip(&mut h);
+    b.wire.roundtrip(&mut h);assert_ne!(b.selection(),Some(0));
+    a.wire.take();a.focus(&mut h);
+    let offer=a.selection().filter(|id|*id!=0).expect("replacement survives old source destruction");
+    assert!(a.offered(offer,"text/html"));
+    b.wire.words(second,1,&[]);b.wire.roundtrip(&mut h);
+    a.wire.roundtrip(&mut h);assert_eq!(a.selection(),Some(0));
 }
