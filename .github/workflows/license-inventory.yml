@@ -1,0 +1,36 @@
+name: Dependency license inventory
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve locked workspace metadata
+        run: cargo +stable metadata --locked --all-features --format-version 1 > "$RUNNER_TEMP/atelier-metadata.json"
+      - name: Export declared licenses (inventory, not compliance verdict)
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          data = json.loads((root / "atelier-metadata.json").read_text())
+          rows = [{k: p.get(k) for k in ("name", "version", "source", "license", "license_file", "repository")}
+                  for p in data["packages"]]
+          for row in rows:
+              if row["license_file"]:
+                  row["license_file"] = pathlib.Path(row["license_file"]).name
+          rows.sort(key=lambda p: (p["name"], p["version"], p["source"] or ""))
+          report = {"schema": 1, "packages": rows,
+                    "missing_declared_license": [p["name"] + "@" + p["version"] for p in rows if not p["license"] and not p["license_file"]]}
+          (root / "atelier-license-inventory.json").write_text(json.dumps(report, indent=2) + "\n")
+          print("Inventory package count:", len(rows))
+          print("Missing declarations:", len(report["missing_declared_license"]))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atelier-license-inventory
+          path: ${{ runner.temp }}/atelier-license-inventory.json
+          if-no-files-found: error
