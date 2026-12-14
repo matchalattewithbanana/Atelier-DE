@@ -8,6 +8,41 @@ pub struct Tile {
     pub height: i32,
 }
 
+/// XDG size hints apply independently on each axis. Zero means unconstrained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeLimits {
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+}
+
+impl SizeLimits {
+    fn axis(min: i32, max: i32) -> (i32, i32) {
+        let min = min.max(1);
+        // Invalid or contradictory client hints must never panic. Prefer the
+        // minimum in a contradictory pair; protocol validation is separate.
+        let max = if max <= 0 { i32::MAX } else { max.max(min) };
+        (min, max)
+    }
+
+    pub fn constrain(self, width: i32, height: i32) -> (i32, i32) {
+        let (min_w, max_w) = Self::axis(self.min.0, self.max.0);
+        let (min_h, max_h) = Self::axis(self.min.1, self.max.1);
+        (width.clamp(min_w, max_w), height.clamp(min_h, max_h))
+    }
+
+    /// Fit a window within its own tile, centering a maximum-limited client.
+    /// A minimum larger than the available cell requires a layout fallback.
+    pub fn fit_tile(self, tile: Tile) -> Option<Tile> {
+        let (width, height) = self.constrain(tile.width, tile.height);
+        if width > tile.width || height > tile.height { return None; }
+        Some(Tile {
+            x: tile.x + (tile.width - width) / 2,
+            y: tile.y + (tile.height - height) / 2,
+            width, height,
+        })
+    }
+}
+
 /// Divide the output into rows of balanced tiles. Return None if one-pixel
 /// tiles cannot fit, allowing the compositor to retain floating geometry.
 #[cfg(test)]
@@ -75,6 +110,28 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn hints_are_independent_and_zero_is_unbounded() {
+        let limits = SizeLimits { min: (80, 0), max: (0, 40) };
+        assert_eq!(limits.constrain(20, 90), (80, 40));
+        assert_eq!(limits.constrain(500, 0), (500, 1));
+    }
+
+    #[test]
+    fn max_limited_tiles_are_centered_and_minimum_conflicts_fail() {
+        let tile = Tile { x: 10, y: 20, width: 100, height: 80 };
+        let limits = SizeLimits { min: (40, 20), max: (60, 50) };
+        assert_eq!(limits.fit_tile(tile), Some(Tile { x: 30, y: 35, width: 60, height: 50 }));
+        assert_eq!(SizeLimits { min: (101, 0), max: (0, 0) }.fit_tile(tile), None);
+    }
+
+    #[test]
+    fn contradictory_or_extreme_hints_do_not_panic() {
+        let limits = SizeLimits { min: (i32::MAX, -1), max: (1, -10) };
+        assert_eq!(limits.constrain(0, i32::MIN), (i32::MAX, 1));
+        assert!(limits.fit_tile(Tile { x: 0, y: 0, width: 100, height: 100 }).is_none());
+    }
+
     #[test]
     fn handles_empty_and_tiny_outputs() {
         assert_eq!(grid(0, 0, 0), Some(vec![]));
