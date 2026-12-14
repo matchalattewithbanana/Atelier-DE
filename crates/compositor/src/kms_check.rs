@@ -613,6 +613,7 @@ impl NativeOutput {
             for plane in card.plane_handles()?{
                 if property(card,plane,"FB_ID")?.1==id{bail!("native framebuffer became bound during retirement");}
             }
+            continuity.ensure(session.is_active())?;
             if let Err(error)=card.destroy_framebuffer(*framebuffer){
                 tracing::error!(?error,"native framebuffer retirement failed");
                 cleanup=Err(anyhow::anyhow!("native framebuffer cleanup failed: {error}"));
@@ -945,7 +946,6 @@ pub fn run_native(
                     let state = state.borrow();
                     let desktop_visible=state.desktop_visible();
                     protected_frame=state.protected_frame();
-                    let mut target = renderer.bind(output.target(next)?).map_err(|error| anyhow::anyhow!("bind native framebuffer: {error}"))?;
                     let elements = crate::scene::elements(&state,&mut renderer,&mut shaders,color)?;
                     let cursor=crate::native_cursor::NativeCursor::prepare(&state,&mut renderer,size,&mut cursor_theme,started.elapsed());
                     let bounds=if desktop_visible{cursor.bounds()}else{None};
@@ -953,6 +953,7 @@ pub fn run_native(
                     let damage=prepared.region;
                     timing.repaint(damage,output_damage);
                     timing.scene_ready();
+                    let mut target = renderer.bind(output.target(next)?).map_err(|error| anyhow::anyhow!("bind native framebuffer: {error}"))?;
                     let mut frame = renderer.render(&mut target, size, Transform::Normal)
                         .map_err(|error| anyhow::anyhow!("begin native frame: {error}"))?;
                     let clear=if desktop_visible{Color32F::new(color[0],color[1],color[2],color[3])}else{Color32F::new(0.0,0.0,0.0,1.0)};
