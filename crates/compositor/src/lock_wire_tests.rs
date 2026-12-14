@@ -605,3 +605,45 @@ fn drag_origin_must_match_active_implicit_grab(){
     pointer.button(&mut h.state,&ButtonEvent{button:272,state:ButtonState::Released,serial:SERIAL_COUNTER.next_serial(),time:3});
     assert!(!pointer.is_grabbed());
 }
+
+
+#[test]
+fn grid_respects_committed_xdg_size_hints_and_recovers_from_impossible_minimum(){
+    let mut h=Harness::new();
+    h.state.layout=atelier_config::Layout::Grid;
+    h.state.resize(800,600);
+    let mut w=h.client();
+    let compositor=w.bind("wl_compositor",4);
+    let shell=w.bind("xdg_wm_base",1);
+    let root=w.surface(compositor);
+    let xdg=w.id();w.words(shell,2,&[xdg,root]);
+    let top=w.id();w.words(xdg,1,&[top]);
+    w.words(top,7,&[120,90]); // set_max_size
+    w.words(root,6,&[]);w.roundtrip(&mut h);
+    let initial=w.events.iter().rev().find(|e|e.object==xdg&&e.opcode==0).expect("initial configure");
+    let serial=word(&initial.payload,0);w.words(xdg,4,&[serial]);w.take();
+    let buffer=w.shm_buffer(120,90);w.attach_commit(root,buffer);w.roundtrip(&mut h);
+    let size=|w:&Wire|w.events.iter().rev().find(|e|e.object==top&&e.opcode==0)
+        .map(|e|(word(&e.payload,0),word(&e.payload,4)));
+    assert_eq!(size(&w),Some((120,90)));
+    let ack=|w:&mut Wire|{
+        if let Some(e)=w.events.iter().rev().find(|e|e.object==xdg&&e.opcode==0){
+            let serial=word(&e.payload,0);w.words(xdg,4,&[serial]);
+        }
+        w.take();
+    };
+    ack(&mut w);
+    // A requested change alone must not affect the grid before wl_surface.commit.
+    w.words(top,7,&[0,0]);w.words(top,8,&[900,700]);w.roundtrip(&mut h);
+    assert_eq!(size(&w),None);
+    w.words(root,6,&[]);w.roundtrip(&mut h);
+    assert_eq!(size(&w),Some((0,0)),"impossible minimum must use client-sized fallback");
+    ack(&mut w);
+    // Once the hints fit again, the grid recovers automatically.
+    w.words(top,8,&[0,0]);w.words(top,7,&[100,80]);
+    w.words(root,6,&[]);w.roundtrip(&mut h);
+    assert_eq!(size(&w),Some((100,80)));
+    ack(&mut w);
+    w.words(root,6,&[]);w.roundtrip(&mut h);
+    assert_eq!(size(&w),None,"unchanged hints must not trigger redundant configures");
+}
