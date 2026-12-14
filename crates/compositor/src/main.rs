@@ -51,6 +51,7 @@ fn main() -> Result<()> {
     let mut check_input = false;
     let mut probe = false;
     let mut check_seat = false;
+    let mut check_drm_reopen = false;
     let mut check_gbm = false;
     let mut check_render = false;
     let mut check_kms = false;
@@ -63,6 +64,7 @@ fn main() -> Result<()> {
             "--check-input" => check_input = true,
             "--probe-hardware" => probe = true,
             "--check-seat" => check_seat = true,
+            "--check-drm-reopen" => check_drm_reopen = true,
             "--check-gbm" => check_gbm = true,
             "--check-render" => check_render = true,
             "--check-kms" => check_kms = true,
@@ -70,11 +72,20 @@ fn main() -> Result<()> {
             "--present-test" => present_test = true,
             "--socket" => socket = Some(args.next().context("--socket requires a name")?),
             "--help" | "-h" => {
-                println!("atelier-compositor --nested [--socket NAME]\natelier-compositor --native [--socket NAME] (experimental native-session feature)\natelier-compositor --check-input (native-input feature)\natelier-compositor --probe-hardware\natelier-compositor --check-seat (requires native-seat feature and local text login)\natelier-compositor --check-gbm (requires native-gbm feature and local text login)\natelier-compositor --check-render (requires native-gbm feature and local text login)\natelier-compositor --check-kms (requires native-kms feature and local text login)\natelier-compositor --check-atomic (requires native-kms feature and local text login)\natelier-compositor --present-test (EXPERIMENTAL, spare local TTY only)\nDevelopment Wayland compositor (requires an existing Wayland or X11 session).");
+                println!("atelier-compositor --nested [--socket NAME]\natelier-compositor --native [--socket NAME] (experimental native-session feature)\natelier-compositor --check-input (native-input feature)\natelier-compositor --probe-hardware\natelier-compositor --check-seat (requires native-seat feature and local text login)\natelier-compositor --check-drm-reopen (native-session feature, spare local TTY; no modeset)\natelier-compositor --check-gbm (requires native-gbm feature and local text login)\natelier-compositor --check-render (requires native-gbm feature and local text login)\natelier-compositor --check-kms (requires native-kms feature and local text login)\natelier-compositor --check-atomic (requires native-kms feature and local text login)\natelier-compositor --present-test (EXPERIMENTAL, spare local TTY only)\nDevelopment Wayland compositor (requires an existing Wayland or X11 session).");
                 return Ok(());
             }
             other => bail!("unknown argument {other}"),
         }
+    }
+    if check_drm_reopen {
+        if native || nested || check_input || probe || check_seat || check_gbm || check_render || check_kms || check_atomic || present_test || socket.is_some() {
+            bail!("--check-drm-reopen cannot be combined with other modes");
+        }
+        #[cfg(feature = "native-session")]
+        return seat::check(seat::Check::DrmReopen);
+        #[cfg(not(feature = "native-session"))]
+        bail!("rebuild with --features native-session to check DRM descriptor reacquisition");
     }
     if native {
         if nested || probe || check_input || check_seat || check_gbm || check_render || check_kms || check_atomic || present_test { bail!("--native cannot be combined with other modes"); }
