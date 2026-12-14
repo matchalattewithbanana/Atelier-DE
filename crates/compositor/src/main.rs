@@ -15,6 +15,8 @@ mod client_damage;
 mod native_cursor;
 mod input_router;
 mod output_geometry;
+#[cfg(feature = "native-session")]
+mod output_presentation;
 mod session_lock;
 #[cfg(feature = "native-session")]
 mod recovery_supervisor;
