@@ -99,7 +99,7 @@ fn plan_unbound_outputs(card:&Card<'_>)->Result<()>{
         let info=card.get_connector(handle,false)?;
         let binding=property(card,handle,"CRTC_ID")?.1;
         if binding!=0{reserved_crtcs.insert(binding);}
-        if let Some(encoder)=info.current_encoder(){reserved_encoders.insert(encoder);}
+        if let Some(encoder)=info.current_encoder(){reserved_encoders.insert(u32::from(encoder));}
         if binding==0&&info.current_encoder().is_none()&&info.state()==connector::State::Connected{
             outputs.push(info);
         }
@@ -130,7 +130,7 @@ fn plan_unbound_outputs(card:&Card<'_>)->Result<()>{
             w>0&&h>0&&u64::from(w)*u64::from(h)<=16_777_216
         }){continue;}
         for &encoder in output.encoders(){
-            if reserved_encoders.contains(&encoder){continue;}
+            if reserved_encoders.contains(&u32::from(encoder)){continue;}
             let info=card.get_encoder(encoder)?;
             if info.crtc().is_some(){continue;}
             for crtc in resources.filter_crtcs(info.possible_crtcs()){
