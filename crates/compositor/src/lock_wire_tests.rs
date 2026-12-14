@@ -806,7 +806,7 @@ fn floating_move_requires_origin_serial_and_ends_on_release(){
 }
 
 
-fn workspace_test_window(h:&mut Harness)->(Wire,Window,u32,u32){
+fn workspace_test_window(h:&mut Harness)->(Wire,smithay::desktop::Window,u32,u32){
     let (mut w,client)=h.client_with_handle();
     let compositor=w.bind("wl_compositor",4);let shell=w.bind("xdg_wm_base",1);
     let root=w.surface(compositor);let xdg=w.id();w.words(shell,2,&[xdg,root]);
