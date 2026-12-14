@@ -21,10 +21,13 @@ impl Harness{
         Self{display,state}
     }
     fn client(&mut self)->Wire{
+        self.client_with_handle().0
+    }
+    fn client_with_handle(&mut self)->(Wire,smithay::reexports::wayland_server::Client){
         let (server,client)=UnixStream::pair().unwrap();
         client.set_nonblocking(true).unwrap();
-        self.display.handle().insert_client(server,Arc::new(ClientState::default())).unwrap();
-        self.wire(client)
+        let handle=self.display.handle().insert_client(server,Arc::new(ClientState::default())).unwrap();
+        (self.wire(client),handle)
     }
     fn recovery_client(&mut self)->Wire{
         let (_,endpoint)=self.state.recovery_connection().unwrap();
@@ -444,4 +447,161 @@ fn actual_recovery_client_binds_keyboard_without_unlocking(){
     assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err());
     worker.join().unwrap();
     h.step();assert!(!h.state.desktop_visible());
+}
+
+
+// Core data-device tests use the existing private native-session harness.
+// Focus is driven directly through the actual seat, not physical input.
+fn clipboard_string(value:&str)->Vec<u8>{
+    let mut bytes=vec![];
+    push(&mut bytes,(value.len()+1) as u32);
+    bytes.extend_from_slice(value.as_bytes());bytes.push(0);
+    while bytes.len()%4!=0{bytes.push(0);}
+    bytes
+}
+
+struct SelectionClient{
+    wire:Wire,
+    manager:u32,
+    device:u32,
+    root:u32,
+    surface:smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+}
+impl SelectionClient{
+    fn new(h:&mut Harness)->Self{
+        let (mut wire,client)=h.client_with_handle();
+        let manager=wire.bind("wl_data_device_manager",3);
+        let seat=wire.bind("wl_seat",5);
+        let compositor=wire.bind("wl_compositor",4);
+        let root=wire.surface(compositor);
+        let device=wire.id();wire.words(manager,1,&[device,seat]);
+        wire.roundtrip(h);wire.take();
+        let surface=client.object_from_protocol_id(&h.display.handle(),root).unwrap();
+        Self{wire,manager,device,root,surface}
+    }
+    fn focus(&mut self,h:&mut Harness){
+        let keyboard=h.state.seat.get_keyboard().unwrap();
+        keyboard.set_focus(&mut h.state,Some(self.surface.clone()),SERIAL_COUNTER.next_serial());
+        self.wire.roundtrip(h);
+    }
+    fn source(&mut self,mime:&str)->u32{
+        let source=self.wire.id();self.wire.words(self.manager,0,&[source]);
+        self.wire.send(source,0,&clipboard_string(mime));source
+    }
+    fn select(&mut self,h:&mut Harness,source:u32){
+        let serial:u32=SERIAL_COUNTER.next_serial().into();
+        self.wire.words(self.device,1,&[source,serial]);self.wire.roundtrip(h);
+    }
+    fn selection(&self)->Option<u32>{
+        self.wire.events.iter().rev().find(|e|e.object==self.device&&e.opcode==5)
+            .map(|e|word(&e.payload,0))
+    }
+    fn offered(&self,offer:u32,mime:&str)->bool{
+        self.wire.events.iter().any(|e|e.object==offer&&e.opcode==0&&e.payload==clipboard_string(mime))
+    }
+}
+
+#[test]
+fn clipboard_focus_mime_replacement_and_clear(){
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    a.focus(&mut h);a.wire.take();b.wire.take();
+    let first=a.source("text/plain");a.select(&mut h,first);
+    b.wire.roundtrip(&mut h);
+    assert!(b.selection().is_none(),"unfocused client received selection");
+    // A nonfocused client may create a source but must not change selection.
+    let foreign=b.source("application/x-foreign");b.select(&mut h,foreign);
+    b.focus(&mut h);
+    let offer=b.selection().filter(|id|*id!=0).expect("focused selection offer");
+    assert!(b.offered(offer,"text/plain"));assert!(!b.offered(offer,"application/x-foreign"));
+    b.wire.take();
+    let second=b.source("text/html");b.select(&mut h,second);
+    let offer=b.selection().filter(|id|*id!=0).expect("replacement selection");
+    assert!(b.offered(offer,"text/html"));
+    a.wire.roundtrip(&mut h);assert!(a.wire.saw(first,2),"previous source not cancelled");
+    b.wire.take();b.select(&mut h,0);
+    assert_eq!(b.selection(),Some(0));
+    a.wire.take();a.focus(&mut h);assert_eq!(a.selection(),Some(0));
+}
+
+#[test]
+fn clipboard_transfers_actual_payload_between_clients(){
+    use std::{io::{IoSlice,IoSliceMut,Seek,SeekFrom},mem::MaybeUninit,os::fd::AsFd};
+    use rustix::net::{sendmsg,recvmsg,SendAncillaryBuffer,SendAncillaryMessage,SendFlags,
+        RecvAncillaryBuffer,RecvAncillaryMessage,RecvFlags};
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    a.focus(&mut h);let source=a.source("text/plain");a.select(&mut h,source);
+    b.focus(&mut h);let offer=b.selection().filter(|id|*id!=0).unwrap();
+    assert!(b.offered(offer,"text/plain"));a.wire.roundtrip(&mut h);a.wire.take();
+    let mut sink=tempfile::tempfile().unwrap();
+    let payload=clipboard_string("text/plain");
+    let mut message=vec![];push(&mut message,offer);push(&mut message,(((payload.len()+8) as u32)<<16)|1);
+    message.extend_from_slice(&payload);
+    let mut storage=[MaybeUninit::uninit();rustix::cmsg_space!(ScmRights(1))];
+    let mut ancillary=SendAncillaryBuffer::new(&mut storage);
+    let fds=[sink.as_fd()];
+    assert!(ancillary.push(SendAncillaryMessage::ScmRights(&fds)));
+    let sent=sendmsg(&b.wire.socket,&[IoSlice::new(&message)],&mut ancillary,SendFlags::empty()).unwrap();
+    assert!(sent>0);b.wire.socket.write_all(&message[sent..]).unwrap();
+    // Do not use Wire::read here: the source's send event carries an fd.
+    let deadline=Instant::now()+Duration::from_secs(3);
+    let mut received=vec![];let mut handles=vec![];
+    loop{
+        h.step();
+        let mut data=[0u8;4096];
+        let mut control=[MaybeUninit::uninit();rustix::cmsg_space!(ScmRights(4))];
+        let mut ancillary=RecvAncillaryBuffer::new(&mut control);
+        match recvmsg(&a.wire.socket,&mut [IoSliceMut::new(&mut data)],&mut ancillary,RecvFlags::CMSG_CLOEXEC){
+            Ok(msg)=>{
+                assert!(msg.bytes>0);
+                received.extend_from_slice(&data[..msg.bytes]);
+                for item in ancillary.drain(){
+                    if let RecvAncillaryMessage::ScmRights(fds)=item{handles.extend(fds);}
+                }
+            }
+            Err(error) if error==rustix::io::Errno::AGAIN=>{},
+            Err(error)=>panic!("receive clipboard descriptor: {error}"),
+        }
+        if received.len()>=8{
+            let size=(word(&received,4)>>16) as usize;
+            if received.len()>=size&&!handles.is_empty(){
+                assert_eq!(word(&received,0),source);assert_eq!(word(&received,4) as u16,1);
+                assert_eq!(&received[8..size],payload.as_slice());assert_eq!(handles.len(),1);
+                break;
+            }
+        }
+        assert!(Instant::now()<deadline,"clipboard send event/fd missing");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut writer=std::fs::File::from(handles.pop().unwrap());
+    writer.write_all(b"Atelier clipboard roundtrip").unwrap();drop(writer);
+    sink.seek(SeekFrom::Start(0)).unwrap();let mut copied=vec![];sink.read_to_end(&mut copied).unwrap();
+    assert_eq!(copied,b"Atelier clipboard roundtrip");
+}
+
+#[test]
+fn drag_origin_must_match_active_implicit_grab(){
+    use smithay::{backend::input::ButtonState,input::pointer::{MotionEvent,ButtonEvent}};
+    let mut h=Harness::new();
+    let mut a=SelectionClient::new(&mut h);let mut b=SelectionClient::new(&mut h);
+    let pointer=h.state.seat.get_pointer().unwrap();
+    let serial=SERIAL_COUNTER.next_serial();
+    pointer.motion(&mut h.state,Some((a.surface.clone(),(0.0,0.0).into())),
+        &MotionEvent{location:(5.0,5.0).into(),serial,time:1});
+    pointer.button(&mut h.state,&ButtonEvent{button:272,state:ButtonState::Pressed,serial,time:2});
+    assert!(pointer.has_grab(serial));
+    let raw:u32=serial.into();
+    let bad=b.source("text/plain");
+    b.wire.words(b.device,0,&[bad,b.root,0,raw]);b.wire.roundtrip(&mut h);
+    assert!(pointer.current_focus().is_some(),"foreign request replaced grab");
+    let good=a.source("text/plain");
+    a.wire.words(a.device,0,&[good,a.root,0,raw.wrapping_add(1)]);a.wire.roundtrip(&mut h);
+    assert!(pointer.current_focus().is_some(),"wrong serial replaced grab");
+    // A fresh valid source and correct origin should still start a drag.
+    let good=a.source("text/plain");
+    a.wire.words(a.device,0,&[good,a.root,0,raw]);a.wire.roundtrip(&mut h);
+    assert!(pointer.current_focus().is_none(),"valid drag did not clear ordinary focus");
+    pointer.button(&mut h.state,&ButtonEvent{button:272,state:ButtonState::Released,serial:SERIAL_COUNTER.next_serial(),time:3});
+    assert!(!pointer.is_grabbed());
 }
