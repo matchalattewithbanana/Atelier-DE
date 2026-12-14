@@ -138,12 +138,12 @@ impl Atelier {
     }
 
     #[cfg(feature = "native-session")]
-    pub(crate) fn send_cursor_frames(&self,time:std::time::Duration){
-        if !self.desktop_visible(){return;}
+    pub(crate) fn send_cursor_frames(&self,output:&Output,time:std::time::Duration){
+        if !self.desktop_visible()||self.space.output_under(self.pointer_position).next()!=Some(output){return;}
         use smithay::reexports::wayland_server::Resource;
         if let CursorImageStatus::Surface(surface)=&self.cursor_status{
             if surface.is_alive(){
-                smithay::desktop::utils::send_frames_surface_tree(surface,&self.output,time,None,|_,_|Some(self.output.clone()));
+                smithay::desktop::utils::send_frames_surface_tree(surface,output,time,None,|_,_|Some(output.clone()));
             }
         }
     }
@@ -561,20 +561,32 @@ impl Atelier {
         }
     }
 
-    pub fn send_frames(&self, time: std::time::Duration) {
+    /// Notify only trees owned by this completed output. Spanning windows
+    /// use a stable largest-overlap callback owner, including popup bounds.
+    pub fn send_frames(&self,output:&Output,time:std::time::Duration){
+        if self.space.output_geometry(output).is_none(){return;}
         if !self.desktop_visible(){
             #[cfg(feature = "native-session")]
-            if let Some(surface)=self.lock_surface(){
-                smithay::desktop::utils::send_frames_surface_tree(surface,&self.output,time,None,|_,_|Some(self.output.clone()));
+            if output==&self.output{
+                if let Some(surface)=self.lock_surface(){
+                    smithay::desktop::utils::send_frames_surface_tree(surface,output,time,None,|_,_|Some(output.clone()));
+                }
             }
             return;
         }
-        for window in self.space.elements_for_output(&self.output) {
-            window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
+        for window in self.space.elements(){
+            let Some(geometry)=self.space.element_geometry(window)else{continue;};
+            let mut bbox=window.bbox_with_popups();
+            bbox.loc+=geometry.loc-window.geometry().loc;
+            let owner=crate::output_geometry::primary_for_rect(bbox,self.space.outputs()
+                .filter_map(|candidate|self.space.output_geometry(candidate).map(|region|(candidate,region))));
+            if owner==Some(output){
+                window.send_frame(output,time,None,|_,_|Some(output.clone()));
+            }
         }
-        let map = layer_map_for_output(&self.output);
-        for layer in map.layers() {
-            layer.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
+        let map=layer_map_for_output(output);
+        for layer in map.layers(){
+            layer.send_frame(output,time,None,|_,_|Some(output.clone()));
         }
     }
 

@@ -897,8 +897,8 @@ pub fn run_native(
                     let protected=output.presentation.completed().expect("verified pending flip");
                     let mut state=state.borrow_mut();
                     if let Some(frame)=protected{state.protected_frame_presented(frame);}
-                    state.send_frames(started.elapsed());
-                    state.send_cursor_frames(started.elapsed());
+                    state.send_frames(&state.output,started.elapsed());
+                    state.send_cursor_frames(&state.output,started.elapsed());
                 }
                 if output.presentation.timed_out(Duration::from_secs(1)) {
                     bail!("timed out waiting for native page flip");
@@ -946,7 +946,7 @@ pub fn run_native(
                     let state = state.borrow();
                     let desktop_visible=state.desktop_visible();
                     protected_frame=state.protected_frame();
-                    let elements = crate::scene::elements(&state,&mut renderer,&mut shaders,color)?;
+                    let elements = crate::scene::elements(&state,&state.output,&mut renderer,&mut shaders,color)?;
                     let cursor=crate::native_cursor::NativeCursor::prepare(&state,&mut renderer,size,&mut cursor_theme,started.elapsed());
                     let bounds=if desktop_visible{cursor.bounds()}else{None};
                     prepared=output.presentation.prepare_damage(next,&elements,bounds);
