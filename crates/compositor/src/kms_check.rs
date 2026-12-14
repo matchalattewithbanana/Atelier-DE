@@ -593,6 +593,7 @@ impl NativeOutput {
     )->Result<()>{
         if !self.slots.is_empty(){bail!("native output already allocated");}
         self.verify_topology(card)?;
+        self.verify_route_framebuffer(card,self.original,false)?;
         for _ in 0..2{
             let slot=allocate_native_slot(card,&self.route,renderer,allocator)?;
             let id=u64::from(u32::from(slot.1));
@@ -621,16 +622,23 @@ impl NativeOutput {
         self.slots.iter().map(|s|u64::from(u32::from(s.1))).collect()
     }
 
-    fn verify_route_framebuffer(&self,card:&Card<'_>,expected:u64,protected:bool)->Result<()>{
-        if protected{return protected_route(card,&self.route,expected);}
-        let crtc=u64::from(u32::from(self.route.crtc));
-        if property(card,self.route.connector,"CRTC_ID")?.1!=crtc ||
-            property(card,self.route.plane,"CRTC_ID")?.1!=crtc ||
-            property(card,self.route.crtc,"ACTIVE")?.1!=1 ||
-            property(card,self.route.plane,"FB_ID")?.1!=expected{
-            bail!("native route or framebuffer ownership changed");
-        }
-        Ok(())
+    fn verify_route_framebuffer(&mut self,card:&Card<'_>,expected:u64,protected:bool)->Result<()>{
+        if !self.topology.valid(){bail!("native route generation already retired");}
+        let checked=(||->Result<()>{
+            if protected{return protected_route(card,&self.route,expected);}
+            let crtc=u64::from(u32::from(self.route.crtc));
+            if card.get_connector(self.route.connector,false)?.state()!=connector::State::Connected ||
+                card.get_crtc(self.route.crtc)?.mode()!=Some(self.route.mode) ||
+                property(card,self.route.connector,"CRTC_ID")?.1!=crtc ||
+                property(card,self.route.plane,"CRTC_ID")?.1!=crtc ||
+                property(card,self.route.crtc,"ACTIVE")?.1!=1 ||
+                property(card,self.route.plane,"FB_ID")?.1!=expected{
+                bail!("native route or framebuffer ownership changed");
+            }
+            Ok(())
+        })();
+        if checked.is_err(){self.topology.observe(None);}
+        checked
     }
 
     fn retire(&mut self,card:&Card<'_>,session:&smithay::backend::session::libseat::LibSeatSession,
