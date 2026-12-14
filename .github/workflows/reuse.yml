@@ -1,0 +1,15 @@
+name: REUSE provenance baseline
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reuse:
+    runs-on: ubuntu-24.04
+    # Report current gaps without asserting copyright ownership or blocking
+    # unrelated stabilization work. Remove this once provenance is verified.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fsfe/reuse-action@v5

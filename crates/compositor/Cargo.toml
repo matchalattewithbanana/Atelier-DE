@@ -3,6 +3,7 @@ name = "atelier-compositor"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 native-seat = ["smithay/backend_session_libseat", "smithay/backend_udev", "dep:rustix"]
