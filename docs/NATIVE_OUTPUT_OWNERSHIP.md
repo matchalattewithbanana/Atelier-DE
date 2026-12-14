@@ -1,0 +1,7 @@
+# Native output resource ownership
+
+The existing native route now owns its original framebuffer ID, two initialized scanout buffers and output-local presentation state in one NativeOutput. Allocation retains registered IDs before any fallible TEST_ONLY validation, so partial startup failures are eligible for the same checked retirement path. The renderer receives only the currently available slot, never a displayed or pending slot. Expected framebuffer selection and pending framebuffer lookup stay local to the route.
+
+Normal submissions and completions verify the connector and plane CRTC binding, active CRTC and expected framebuffer. Protected submissions retain the stronger existing topology and framebuffer checks. Retirement is explicit: verify seat continuity and route, reject outstanding flips, restore only an owned framebuffer, verify no plane references retained IDs, and recheck continuity and each ID before removal. Drop does not issue framebuffer destruction ioctls. The protected quarantine branch still retains all original resources and does not call ordinary retirement.
+
+This refactor retains the single-output native runtime. Kernel resource claims for multiple outputs, descriptor replacement and cookie-bearing atomic completion remain prerequisites for live hotplug. No modeset, CRTC reuse or new physical validation is claimed. Existing recovery and presentation regression tests cover the underlying decision and scheduling contracts; hardware failure injection and allocation/retirement acceptance are outstanding.
