@@ -11,3 +11,12 @@ Coverage:
 - Drag admission requires a current pointer grab serial and exact origin surface. The pinned Smithay 0.7 dispatcher checks the serial but does not explicitly compare the origin in that path. Wrong-client/wrong-origin and wrong-serial requests must not replace the implicit grab. Valid initiation and release remain possible.
 
 Limitations: direct seat focus and synthetic pointer events are not physical input acceptance. Selection serial validation, owner disconnect, stale offers and lock-transition isolation require additional coverage. Full cross-client drag negotiation, icon rendering, payload delivery, cancellation and touch drag remain outstanding. No primary-selection, host clipboard bridge, persistence or secure-lock claim. The private test harness's lock global remains test-only.
+
+
+## Drag lifecycle and source cleanup
+
+Additional private tests exercise copy-action negotiation, target enter/drop/leave, source drop-performed and finish notifications, a real fd payload transfer, rejected MIME cancellation, pointer departure cancellation, repeated drag start, and clearing a disconnected clipboard owner on the next focus transition. These are not hardware tests. The exact-origin and current-pointer-focus checks apply to the existing pointer seat only.
+
+### Outstanding selection security limitation
+
+In pinned Smithay v0.7.0, clipboard offer objects are created with private ObjectData in selection/offer.rs. Receive checks the stored source's MIME list, not current selection identity, focus or protected-session state. Clearing a selection cancels the old source but does not itself revoke every already-issued offer. The compositor's existing wl_data_device Dispatch guard does not intercept those private offer callbacks. An upstream fix or owned offer implementation with explicit generation/revocation policy is needed before treating the lock boundary as secure. Primary selection uses the same underlying offer machinery; do not expose it until its policy and tests are addressed. No lock protocol registration, primary selection, drag icon rendering or claim of stale-offer isolation is introduced by this PR.
