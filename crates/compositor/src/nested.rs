@@ -80,7 +80,7 @@ pub fn run(socket: &str, color: [f32; 4], layout: atelier_config::Layout) -> Res
         timing.repaint(damage,damage);
         {
             let (renderer, mut target) = backend.bind().context("bind nested framebuffer")?;
-            let elements = crate::scene::elements(&state,renderer,&mut shaders,color)?;
+            let elements = crate::scene::elements(&state,&state.output,renderer,&mut shaders,color)?;
             timing.scene_ready();
             let mut frame = renderer.render(&mut target, size, Transform::Flipped180)?;
             let clear=if state.desktop_visible(){Color32F::new(color[0],color[1],color[2],color[3])}else{Color32F::new(0.0,0.0,0.0,1.0)};
@@ -89,9 +89,9 @@ pub fn run(socket: &str, color: [f32; 4], layout: atelier_config::Layout) -> Res
             let _sync = frame.finish()?;
         }
         timing.render_ready();
-        state.send_frames(started.elapsed());
-        display.flush_clients()?;
         backend.submit(Some(&[damage])).context("present nested framebuffer")?;
+        state.send_frames(&state.output,started.elapsed());
+        display.flush_clients()?;
         metrics.submitted(timing);
         last_present = Some(Instant::now());
         dirty = false;
