@@ -537,18 +537,54 @@ type NativeSlot=(
 /// in Drop: a lost seat, pending flip or changed route may leave them bound.
 /// Retirement is explicit and checked against current kernel ownership.
 #[cfg(feature = "native-session")]
+fn observe_topology(card:&Card<'_>)->Result<crate::drm_topology::Snapshot<control::Mode>>{
+    let resources=card.resource_handles().context("observe DRM resources")?;
+    let mut snapshot=crate::drm_topology::Snapshot::default();
+    for &connector in resources.connectors(){
+        let info=card.get_connector(connector,false)?;
+        snapshot.connectors.insert(u32::from(connector),(u32::from(info.state()),property(card,connector,"CRTC_ID")?.1));
+    }
+    for &crtc in resources.crtcs(){
+        snapshot.crtcs.insert(u32::from(crtc),(property(card,crtc,"ACTIVE")?.1,card.get_crtc(crtc)?.mode()));
+    }
+    for plane in card.plane_handles()?{
+        snapshot.planes.insert(u32::from(plane),property(card,plane,"CRTC_ID")?.1);
+    }
+    Ok(snapshot)
+}
+
+#[cfg(feature = "native-session")]
 struct NativeOutput {
     route:Route,
     original:u64,
     slots:Vec<NativeSlot>,
     presentation:crate::output_presentation::OutputPresentation,
+    topology:crate::drm_topology::TopologyGuard<control::Mode>,
 }
 
 #[cfg(feature = "native-session")]
 impl NativeOutput {
-    fn new(route:Route,original:u64,bounds:smithay::utils::Rectangle<i32,smithay::utils::Physical>,refresh_mhz:i32)->Self{
+    fn new(route:Route,original:u64,bounds:smithay::utils::Rectangle<i32,smithay::utils::Physical>,refresh_mhz:i32,initial:crate::drm_topology::Snapshot<control::Mode>)->Self{
         Self{route,original,slots:Vec::with_capacity(2),
-            presentation:crate::output_presentation::OutputPresentation::new(bounds,refresh_mhz)}
+            presentation:crate::output_presentation::OutputPresentation::new(bounds,refresh_mhz),
+            topology:crate::drm_topology::TopologyGuard::new(initial)}
+    }
+
+    fn verify_topology(&mut self,card:&Card<'_>)->Result<()>{
+        let observed=observe_topology(card);
+        if !self.topology.observe(observed.as_ref().ok()){
+            if let Err(error)=observed{return Err(error.context("native topology observation failed; route generation retired"));}
+            bail!("native DRM topology changed; route generation retired; restart required");
+        }
+        // Also check the original mode and primary plane geometry. A
+        // matching set of resource IDs alone is not proof of a valid route.
+        match active_route(card){
+            Ok((route,_)) if same_route(&route,&self.route)=>Ok(()),
+            _=>{
+                self.topology.observe(None);
+                bail!("native scanout route no longer matches; route generation retired");
+            }
+        }
     }
 
     fn preflight(&mut self,card:&Card<'_>,
@@ -556,6 +592,7 @@ impl NativeOutput {
         allocator:&mut smithay::backend::allocator::gbm::GbmAllocator<smithay::utils::DeviceFd>,
     )->Result<()>{
         if !self.slots.is_empty(){bail!("native output already allocated");}
+        self.verify_topology(card)?;
         for _ in 0..2{
             let slot=allocate_native_slot(card,&self.route,renderer,allocator)?;
             let id=u64::from(u32::from(slot.1));
@@ -596,11 +633,13 @@ impl NativeOutput {
         Ok(())
     }
 
-    fn retire(&self,card:&Card<'_>,session:&smithay::backend::session::libseat::LibSeatSession,
+    fn retire(&mut self,card:&Card<'_>,session:&smithay::backend::session::libseat::LibSeatSession,
         continuity:&crate::seat::SeatContinuity)->Result<()>{
         use smithay::backend::session::Session;
         continuity.ensure(session.is_active())?;
         if self.slots.is_empty(){return Ok(());}
+        if !self.topology.valid(){bail!("native topology generation retired; deferring explicit framebuffer cleanup to descriptor release");}
+        self.verify_topology(card)?;
         let owned=self.owned();
         recover_scanout(card,&self.route,self.original,&owned,
             continuity.usable(session.is_active()),self.presentation.pending().is_some())?;
@@ -819,6 +858,10 @@ pub fn run_native(
     card.set_client_capability(ClientCapability::Atomic, true)?;
     continuity.ensure(session.is_active())?;
     let (route, original) = active_route(&card)?;
+    let initial_topology=observe_topology(&card)?;
+    if !initial_topology.single_active(u32::from(route.crtc)){
+        bail!("native backend requires exactly one active CRTC; multi-output scanout remains unsupported");
+    }
     if std::env::var("ATELIER_CURSOR_PROBE").as_deref()==Ok("1"){
         if let Err(error)=probe_cursor_plane(&card,fd,&route){
             tracing::warn!(?error,"hardware cursor preflight unavailable; retaining software cursor");
@@ -838,7 +881,7 @@ pub fn run_native(
     let mut workspace_control = crate::workspace_control::WorkspaceControl::bind(socket)?;
 
     let (mut renderer,mut allocator)=native_graphics(fd)?;
-    let mut output=NativeOutput::new(route,original,output_damage,refresh);
+    let mut output=NativeOutput::new(route,original,output_damage,refresh,initial_topology);
     let mut shaders=crate::scene::SceneShaders::default();
     let mut cursor_theme=crate::native_cursor::CursorTheme::load(&mut renderer);
 
@@ -878,6 +921,12 @@ pub fn run_native(
                     .map_err(|error| anyhow::anyhow!("dispatch native events: {error}"))?;
                 continuity.ensure(session.is_active())?;
 
+                if last_route_check.elapsed()>=Duration::from_millis(500){
+                    output.verify_topology(&card)?;
+                    last_route_check=Instant::now();
+                    output.presentation.forget_history();
+                }
+
                 // Read once even when idle. Never retain an event for a
                 // later submission or let another CRTC release this slot.
                 let mut flips=read_flip_batch(&card)?;
@@ -902,17 +951,6 @@ pub fn run_native(
                 }
                 if output.presentation.timed_out() {
                     bail!("timed out waiting for native page flip");
-                }
-                if last_route_check.elapsed() >= Duration::from_millis(500) {
-                    let connector = card.get_connector(output.route.connector, false)?;
-                    if connector.state() != connector::State::Connected ||
-                        property(&card, output.route.connector, "CRTC_ID")?.1 != u64::from(u32::from(output.route.crtc)) ||
-                        card.get_crtc(output.route.crtc)?.mode() != Some(output.route.mode) {
-                        bail!("native monitor route changed; restart after reconnecting");
-                    }
-                    last_route_check = Instant::now();
-                    // Periodic conservative baseline, without forcing idle flips.
-                    output.presentation.forget_history();
                 }
                 if !running.load(Ordering::SeqCst) {
                     server.flush_clients()?;
