@@ -1,4 +1,4 @@
-//! Entry point. The nested backend is intentionally opt-in until TTY support lands.
+//! Entry point. Both nested and experimental native modes require explicit selection.
 
 mod nested;
 mod state;
@@ -130,7 +130,7 @@ fn main() -> Result<()> {
         hardware::report();
         return Ok(());
     }
-    if !nested { bail!("only the --nested backend is implemented in this milestone"); }
+    if !nested { bail!("select --nested or the experimental --native mode; see --help"); }
     let socket = socket.unwrap_or_else(|| format!("wayland-atelier-{}", std::process::id()));
     if socket.is_empty() || socket.len() > 64 || !socket.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         bail!("invalid Wayland socket name");
