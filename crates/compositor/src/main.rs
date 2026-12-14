@@ -24,6 +24,8 @@ mod refresh_pacing;
 mod drm_events;
 #[cfg(any(feature = "native-session", test))]
 mod drm_topology;
+#[cfg(any(feature = "native-kms", test))]
+mod route_assignment;
 #[cfg(any(feature = "native-session", test))]
 mod hotplug_watch;
 mod session_lock;

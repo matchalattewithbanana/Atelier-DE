@@ -62,7 +62,8 @@ pub fn check(fd: &OwnedFd) -> Result<()> {
     }
     if candidates == 0 { bail!("no connected connector with an advertised mode and compatible CRTC was found"); }
     println!("{candidates} connected output candidate(s). No mode, CRTC, plane or framebuffer was changed.");
-    println!("Candidate routes are not reservations; plane formats, multi-output conflicts and atomic TEST_ONLY validation remain pending.");
+    plan_unbound_outputs(&card)?;
+    println!("Candidate routes are not reservations or atomic TEST_ONLY validation.");
     Ok(())
 }
 
@@ -78,6 +79,80 @@ mod tests {
         assert!(rank(false, (2560, 1440), 60) > rank(false, (1920, 1080), 144));
         assert!(rank(false, (1920, 1080), 144) > rank(false, (1920, 1080), 60));
     }
+}
+
+/// Read-only expansion plan. Never assign already bound resources or
+/// displace existing scanout. All candidates still require atomic validation.
+fn plan_unbound_outputs(card:&Card<'_>)->Result<()>{
+    use drm::{Device as _,ClientCapability};
+    use smithay::backend::allocator::Fourcc;
+    use crate::route_assignment::{Candidate,assign};
+    use std::collections::BTreeSet;
+
+    card.set_client_capability(ClientCapability::UniversalPlanes,true)?;
+    card.set_client_capability(ClientCapability::Atomic,true)?;
+    let resources=card.resource_handles()?;
+    let mut reserved_crtcs=BTreeSet::new();
+    let mut reserved_encoders=BTreeSet::new();
+    let mut outputs=Vec::new();
+    for &handle in resources.connectors(){
+        let info=card.get_connector(handle,false)?;
+        let binding=property(card,handle,"CRTC_ID")?.1;
+        if binding!=0{reserved_crtcs.insert(binding);}
+        if let Some(encoder)=info.current_encoder(){reserved_encoders.insert(u32::from(encoder));}
+        if binding==0&&info.current_encoder().is_none()&&info.state()==connector::State::Connected{
+            outputs.push(info);
+        }
+    }
+    for &crtc in resources.crtcs(){
+        if property(card,crtc,"ACTIVE")?.1!=0||card.get_crtc(crtc)?.mode().is_some(){
+            reserved_crtcs.insert(u64::from(u32::from(crtc)));
+        }
+    }
+    let mut free_planes=Vec::new();
+    for plane in card.plane_handles()?{
+        let binding=property(card,plane,"CRTC_ID")?.1;
+        let framebuffer=property(card,plane,"FB_ID")?.1;
+        if binding!=0{reserved_crtcs.insert(binding);}
+        if binding!=0||framebuffer!=0||property(card,plane,"type")?.1!=1{continue;}
+        let info=card.get_plane(plane)?;
+        if info.formats().contains(&(Fourcc::Xrgb8888 as u32)){
+            free_planes.push((plane,resources.filter_crtcs(info.possible_crtcs())));
+        }
+    }
+    let mut candidates=Vec::new();
+    let mut eligible=BTreeSet::new();
+    for output in outputs{
+        let connector=u32::from(output.handle());
+        eligible.insert(connector);
+        if !output.modes().iter().any(|mode|{
+            let (w,h)=mode.size();
+            w>0&&h>0&&u64::from(w)*u64::from(h)<=16_777_216
+        }){continue;}
+        for &encoder in output.encoders(){
+            if reserved_encoders.contains(&u32::from(encoder)){continue;}
+            let info=card.get_encoder(encoder)?;
+            if info.crtc().is_some(){continue;}
+            for crtc in resources.filter_crtcs(info.possible_crtcs()){
+                if reserved_crtcs.contains(&u64::from(u32::from(crtc))){continue;}
+                for (plane,compatible) in &free_planes{
+                    if !compatible.contains(&crtc){continue;}
+                    if candidates.len()>=4096{bail!("output route candidate limit exceeded");}
+                    candidates.push(Candidate{connector,encoder:u32::from(encoder),crtc:u32::from(crtc),plane:u32::from(*plane)});
+                }
+            }
+        }
+    }
+    let plan=assign(&candidates).context("output route planning limits exceeded")?;
+    println!("Unbound-output expansion plan: {} of {} connected unbound connector(s); exhaustive={}",
+        plan.routes.len(),eligible.len(),plan.exhaustive);
+    for route in &plan.routes{
+        println!("  connector={} encoder={} CRTC={} primary_plane={}",route.connector,route.encoder,route.crtc,route.plane);
+        eligible.remove(&route.connector);
+    }
+    for connector in eligible{println!("  connector={connector}: no route assigned in this plan");}
+    println!("Existing bound resources were excluded; no modeset or framebuffer allocation was performed.");
+    Ok(())
 }
 
 // Append a property by its kernel-provided name, never assuming property IDs.
