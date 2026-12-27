@@ -1,6 +1,13 @@
 //! One-shot local authentication transport. This is not an unlock protocol.
-use std::{io::{self, Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::net::UnixStream}, time::Duration};
 use crate::{Secret, MAX_SECRET};
+use std::{
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::net::UnixStream,
+    },
+    time::Duration,
+};
 
 pub(super) const VERSION: u8 = 1;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -9,10 +16,20 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// This is defense in depth, not isolation from a compromised desktop UID.
 pub(super) fn harden() -> io::Result<()> {
     unsafe {
-        if libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+        if libc::prctl(
+            libc::PR_SET_DUMPABLE,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        ) != 0
+        {
             return Err(io::Error::last_os_error());
         }
-        let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
         if libc::setrlimit(libc::RLIMIT_CORE, &limit) != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -20,7 +37,9 @@ pub(super) fn harden() -> io::Result<()> {
     Ok(())
 }
 
-fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid authentication channel") }
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid authentication channel")
+}
 
 fn check_channel(socket: &UnixStream) -> io::Result<()> {
     let fd = socket.as_raw_fd();
@@ -34,20 +53,44 @@ fn check_channel(socket: &UnixStream) -> io::Result<()> {
     unsafe {
         let mut family: libc::c_int = 0;
         let mut len = std::mem::size_of_val(&family) as libc::socklen_t;
-        if libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN, (&mut family as *mut libc::c_int).cast(), &mut len) != 0 ||
-            len as usize != std::mem::size_of_val(&family) || family != libc::AF_UNIX {
+        if libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_DOMAIN,
+            (&mut family as *mut libc::c_int).cast(),
+            &mut len,
+        ) != 0
+            || len as usize != std::mem::size_of_val(&family)
+            || family != libc::AF_UNIX
+        {
             return Err(invalid());
         }
         let mut kind: libc::c_int = 0;
         let mut len = std::mem::size_of_val(&kind) as libc::socklen_t;
-        if libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&mut kind as *mut libc::c_int).cast(), &mut len) != 0 ||
-            len as usize != std::mem::size_of_val(&kind) || kind != libc::SOCK_STREAM {
+        if libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(),
+            &mut len,
+        ) != 0
+            || len as usize != std::mem::size_of_val(&kind)
+            || kind != libc::SOCK_STREAM
+        {
             return Err(invalid());
         }
         let mut peer: libc::ucred = std::mem::zeroed();
         let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
-        if libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut peer as *mut libc::ucred).cast(), &mut len) != 0 ||
-            len as usize != std::mem::size_of_val(&peer) || peer.uid != uid {
+        if libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),
+            &mut len,
+        ) != 0
+            || len as usize != std::mem::size_of_val(&peer)
+            || peer.uid != uid
+        {
             return Err(invalid());
         }
         // Do not leak the authentication channel to PAM's exec'd helpers.
@@ -65,7 +108,10 @@ fn check_channel(socket: &UnixStream) -> io::Result<()> {
 /// password bytes and a write-half shutdown. Response: version, 0 or 1.
 /// One attempt per connection; malformed frames produce no positive reply.
 /// A caller must impose an overall deadline, including the PAM transaction.
-fn serve(mut channel: impl Read + Write, authenticate: impl FnOnce(&mut [u8]) -> bool) -> io::Result<()> {
+fn serve(
+    mut channel: impl Read + Write,
+    authenticate: impl FnOnce(&mut [u8]) -> bool,
+) -> io::Result<()> {
     let mut header = [0u8; 3];
     channel.read_exact(&mut header)?;
     let len = u16::from_be_bytes([header[1], header[2]]) as usize;
@@ -114,21 +160,39 @@ mod tests {
     use std::{io::Cursor, net::Shutdown};
 
     #[derive(Default)]
-    struct Wire { input: Cursor<Vec<u8>>, output: Vec<u8> }
+    struct Wire {
+        input: Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
     impl Read for Wire {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.input.read(buf) }
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.input.read(buf)
+        }
     }
     impl Write for Wire {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.output.write(buf) }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.output.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
-    fn wire(input: &[u8]) -> Wire { Wire { input: Cursor::new(input.to_vec()), output: vec![] } }
+    fn wire(input: &[u8]) -> Wire {
+        Wire {
+            input: Cursor::new(input.to_vec()),
+            output: vec![],
+        }
+    }
 
     #[test]
     fn one_request_one_decision() {
         for decision in [false, true] {
             let mut w = wire(b"\x01\x00\x03abc");
-            serve(&mut w, |secret| { assert_eq!(secret, b"abc"); decision }).unwrap();
+            serve(&mut w, |secret| {
+                assert_eq!(secret, b"abc");
+                decision
+            })
+            .unwrap();
             assert_eq!(w.output, [1, u8::from(decision)]);
         }
     }
@@ -136,8 +200,13 @@ mod tests {
     #[test]
     fn malformed_or_repeated_requests_never_authenticate() {
         for input in [
-            &b""[..], b"\x02\x00\x01a", b"\x01\x00\x00", b"\x01\x10\x01",
-            b"\x01\x00\x04ab", b"\x01\x00\x03a\x00b", b"\x01\x00\x01ab",
+            &b""[..],
+            b"\x02\x00\x01a",
+            b"\x01\x00\x00",
+            b"\x01\x10\x01",
+            b"\x01\x00\x04ab",
+            b"\x01\x00\x03a\x00b",
+            b"\x01\x00\x01ab",
             b"\x01\x00\x01a\x01\x00\x01b",
         ] {
             let mut w = wire(input);
@@ -149,7 +218,9 @@ mod tests {
     #[test]
     fn real_socket_half_close_delivers_response() {
         let (mut parent, child) = UnixStream::pair().unwrap();
-        parent.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        parent
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let thread = std::thread::spawn(move || serve(child, |secret| secret == b"test").unwrap());
         parent.write_all(b"\x01\x00\x04test").unwrap();
         parent.shutdown(Shutdown::Write).unwrap();
@@ -165,7 +236,16 @@ mod tests {
         if std::env::var_os(MARKER).is_some() {
             harden().unwrap();
             unsafe {
-                assert_eq!(libc::prctl(libc::PR_GET_DUMPABLE, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong), 0);
+                assert_eq!(
+                    libc::prctl(
+                        libc::PR_GET_DUMPABLE,
+                        0 as libc::c_ulong,
+                        0 as libc::c_ulong,
+                        0 as libc::c_ulong,
+                        0 as libc::c_ulong
+                    ),
+                    0
+                );
                 let mut limit: libc::rlimit = std::mem::zeroed();
                 assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &mut limit), 0);
                 assert_eq!(limit.rlim_cur, 0);
@@ -174,8 +254,13 @@ mod tests {
             return;
         }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "worker::tests::process_hardening_is_applied_in_disposable_child"])
-            .env(MARKER, "1").status().unwrap();
+            .args([
+                "--exact",
+                "worker::tests::process_hardening_is_applied_in_disposable_child",
+            ])
+            .env(MARKER, "1")
+            .status()
+            .unwrap();
         assert!(status.success());
     }
 }

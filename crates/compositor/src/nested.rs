@@ -1,6 +1,9 @@
 //! Winit/GLES backend. Keep backend-specific presentation/input separate from desktop state.
 
-use crate::{input_router::handle_input, state::{Atelier, ClientState}};
+use crate::{
+    input_router::handle_input,
+    state::{Atelier, ClientState},
+};
 use anyhow::{Context, Result};
 use smithay::{
     backend::{
@@ -10,7 +13,14 @@ use smithay::{
     reexports::wayland_server::{Display, ListeningSocket},
     utils::{Rectangle, Transform},
 };
-use std::{collections::HashSet, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
+use std::{
+    collections::HashSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
 
 // Conservative refresh while invalidation coverage is incomplete. This is
 // a maximum idle interval, not a frame rate cap for active clients.
@@ -34,7 +44,7 @@ pub fn run(socket: &str, color: [f32; 4], layout: atelier_config::Layout) -> Res
     let started = Instant::now();
     let mut workspace_control = crate::workspace_control::WorkspaceControl::bind(socket)?;
     let mut intercepted_keys = HashSet::new();
-    let mut shaders=crate::scene::SceneShaders::default();
+    let mut shaders = crate::scene::SceneShaders::default();
     let mut metrics = crate::frame_metrics::FrameMetrics::new("nested");
     let mut last_present = None;
     let mut dirty = true;
@@ -44,18 +54,27 @@ pub fn run(socket: &str, color: [f32; 4], layout: atelier_config::Layout) -> Res
             // Input, host resize and expose/redraw notifications may change
             // the next frame. Treat all backend events conservatively.
             dirty = true;
-            if let WinitEvent::Input(input) = event { handle_input(&mut state, input, &mut intercepted_keys); }
+            if let WinitEvent::Input(input) = event {
+                handle_input(&mut state, input, &mut intercepted_keys);
+            }
         });
-        if let ::winit::platform::pump_events::PumpStatus::Exit(_) = status { return Ok(()); }
+        if let ::winit::platform::pump_events::PumpStatus::Exit(_) = status {
+            return Ok(());
+        }
 
         while let Some(stream) = listener.accept()? {
             dirty = true;
-            if let Err(error) = display.handle().insert_client(stream, Arc::new(ClientState::default())) {
+            if let Err(error) = display
+                .handle()
+                .insert_client(stream, Arc::new(ClientState::default()))
+            {
                 tracing::warn!(?error, "Wayland client connection failed");
             }
         }
         workspace_control.poll(&mut state, started.elapsed().as_millis() as u32)?;
-        if display.dispatch_clients(&mut state)? > 0 { dirty = true; }
+        if display.dispatch_clients(&mut state)? > 0 {
+            dirty = true;
+        }
         state.popups.cleanup();
         state.space.refresh();
 
@@ -77,20 +96,27 @@ pub fn run(socket: &str, color: [f32; 4], layout: atelier_config::Layout) -> Res
         }
         let mut timing = metrics.begin_frame();
         let damage = Rectangle::from_size(size);
-        timing.repaint(damage,damage);
+        timing.repaint(damage, damage);
         {
             let (renderer, mut target) = backend.bind().context("bind nested framebuffer")?;
-            let elements = crate::scene::elements(&state,&state.output,renderer,&mut shaders,color)?;
+            let elements =
+                crate::scene::elements(&state, &state.output, renderer, &mut shaders, color)?;
             timing.scene_ready();
             let mut frame = renderer.render(&mut target, size, Transform::Flipped180)?;
-            let clear=if state.desktop_visible(){Color32F::new(color[0],color[1],color[2],color[3])}else{Color32F::new(0.0,0.0,0.0,1.0)};
+            let clear = if state.desktop_visible() {
+                Color32F::new(color[0], color[1], color[2], color[3])
+            } else {
+                Color32F::new(0.0, 0.0, 0.0, 1.0)
+            };
             frame.clear(clear, &[damage])?;
             draw_render_elements(&mut frame, 1.0, &elements, &[damage])?;
             let _sync = frame.finish()?;
         }
         timing.render_ready();
-        backend.submit(Some(&[damage])).context("present nested framebuffer")?;
-        state.send_frames(&state.output,started.elapsed());
+        backend
+            .submit(Some(&[damage]))
+            .context("present nested framebuffer")?;
+        state.send_frames(&state.output, started.elapsed());
         display.flush_clients()?;
         metrics.submitted(timing);
         last_present = Some(Instant::now());
@@ -110,7 +136,11 @@ mod tests {
         assert!(needs_frame(false, None, now));
         assert!(needs_frame(true, Some(now), now));
         assert!(!needs_frame(false, Some(now), now));
-        assert!(!needs_frame(false, Some(now), now + IDLE_REFRESH - Duration::from_millis(1)));
+        assert!(!needs_frame(
+            false,
+            Some(now),
+            now + IDLE_REFRESH - Duration::from_millis(1)
+        ));
         assert!(needs_frame(false, Some(now), now + IDLE_REFRESH));
         assert!(needs_frame(true, Some(now), now + Duration::from_millis(1)));
     }

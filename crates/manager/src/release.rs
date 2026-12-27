@@ -1,8 +1,15 @@
 //! Local release manifest contract. Hashes establish identity, not authenticity.
+use crate::{catalog, deploy};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, env, fs, io::{self, Read}, os::unix::fs::{OpenOptionsExt, MetadataExt, PermissionsExt}, path::Path, process::{Command, Stdio}};
-use crate::{catalog, deploy};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::Path,
+    process::{Command, Stdio},
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,35 +34,58 @@ pub(super) struct ReleaseManifest {
 }
 
 fn token(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 64
+    !value.is_empty()
+        && value.len() <= 64
         && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
 }
 fn lowercase_hex(value: &str, len: usize) -> bool {
-    value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn expected_products(ids: &[String]) -> Result<(Vec<String>, BTreeSet<&'static str>)> {
-    if ids.len() > 64 { bail!("too many product IDs"); }
+    if ids.len() > 64 {
+        bail!("too many product IDs");
+    }
     let products = catalog::resolve(ids)?;
-    if products.iter().any(|p| !matches!(p.source, "atelier-de" | "aggregate")) {
+    if products
+        .iter()
+        .any(|p| !matches!(p.source, "atelier-de" | "aggregate"))
+    {
         bail!("release manifests support native Atelier products only");
     }
-    let ids = products.iter().filter(|p| !p.binaries.is_empty()).map(|p| p.id.to_owned()).collect();
-    let names = products.iter().flat_map(|p| p.binaries.iter().copied()).collect();
+    let ids = products
+        .iter()
+        .filter(|p| !p.binaries.is_empty())
+        .map(|p| p.id.to_owned())
+        .collect();
+    let names = products
+        .iter()
+        .flat_map(|p| p.binaries.iter().copied())
+        .collect();
     Ok((ids, names))
 }
 
 impl ReleaseManifest {
     fn validate(&self) -> Result<()> {
-        if !matches!((self.schema, self.sequence), (1, None) | (2, Some(1..))) { bail!("unsupported release manifest schema or sequence"); }
+        if !matches!((self.schema, self.sequence), (1, None) | (2, Some(1..))) {
+            bail!("unsupported release manifest schema or sequence");
+        }
         if !token(&self.version) || !lowercase_hex(&self.revision, 40) {
             bail!("invalid release version label or full lowercase Git revision");
         }
-        if self.os != "linux" || !token(&self.arch) { bail!("unsupported target OS or invalid architecture"); }
+        if self.os != "linux" || !token(&self.arch) {
+            bail!("unsupported target OS or invalid architecture");
+        }
         let (resolved, expected) = expected_products(&self.products)?;
         let products: BTreeSet<_> = self.products.iter().map(String::as_str).collect();
         if products.len() != self.products.len()
-            || resolved.iter().map(String::as_str).collect::<BTreeSet<_>>() != products {
+            || resolved.iter().map(String::as_str).collect::<BTreeSet<_>>() != products
+        {
             bail!("release products must be unique, concrete and dependency-complete");
         }
         let actual: BTreeSet<_> = self.artifacts.iter().map(|a| a.name.as_str()).collect();
@@ -80,10 +110,15 @@ impl ReleaseManifest {
 
     pub(super) fn verify_local(&self, source: &Path) -> Result<()> {
         self.validate_host()?;
-        let source = source.canonicalize().context("resolve local artifact directory")?;
-        if !source.is_dir() { bail!("artifact source must be a directory"); }
+        let source = source
+            .canonicalize()
+            .context("resolve local artifact directory")?;
+        if !source.is_dir() {
+            bail!("artifact source must be a directory");
+        }
         for expected in &self.artifacts {
-            let actual = deploy::read_artifact(&source.join(&expected.name), &expected.name, io::sink())?;
+            let actual =
+                deploy::read_artifact(&source.join(&expected.name), &expected.name, io::sink())?;
             if actual.bytes != expected.bytes || actual.sha256 != expected.sha256 {
                 bail!("release artifact mismatch: {}", expected.name);
             }
@@ -93,32 +128,60 @@ impl ReleaseManifest {
 }
 
 fn create(source: &Path, version: &str, revision: &str, ids: &[String]) -> Result<ReleaseManifest> {
-    if !token(version) || !lowercase_hex(revision, 40) { bail!("invalid release identity"); }
-    let source = source.canonicalize().context("resolve trusted build directory")?;
-    if !source.is_dir() { bail!("source must be a directory"); }
+    if !token(version) || !lowercase_hex(revision, 40) {
+        bail!("invalid release identity");
+    }
+    let source = source
+        .canonicalize()
+        .context("resolve trusted build directory")?;
+    if !source.is_dir() {
+        bail!("source must be a directory");
+    }
     let (products, names) = expected_products(ids)?;
     let mut artifacts = Vec::new();
     for name in names {
         let a = deploy::read_artifact(&source.join(name), name, io::sink())?;
-        artifacts.push(ReleaseArtifact { name: a.name, bytes: a.bytes, sha256: a.sha256 });
+        artifacts.push(ReleaseArtifact {
+            name: a.name,
+            bytes: a.bytes,
+            sha256: a.sha256,
+        });
     }
-    let release = ReleaseManifest { schema: 1, version: version.into(), revision: revision.into(),
-        os: env::consts::OS.into(), arch: env::consts::ARCH.into(), products, artifacts, sequence: None };
+    let release = ReleaseManifest {
+        schema: 1,
+        version: version.into(),
+        revision: revision.into(),
+        os: env::consts::OS.into(),
+        arch: env::consts::ARCH.into(),
+        products,
+        artifacts,
+        sequence: None,
+    };
     release.validate()?;
     Ok(release)
 }
 
 pub(super) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path).with_context(|| format!("open {}", path.display()))?;
-    if !file.metadata()?.is_file() { bail!("expected a regular file"); }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("expected a regular file");
+    }
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit { bail!("release metadata exceeds size limit"); }
+    if bytes.len() > limit {
+        bail!("release metadata exceeds size limit");
+    }
     Ok(bytes)
 }
 fn load(path: &Path) -> Result<ReleaseManifest> {
-    Ok(serde_json::from_slice(&bounded_file(path, 64 * 1024)?).context("parse release manifest")?)
+    Ok(
+        serde_json::from_slice(&bounded_file(path, 64 * 1024)?)
+            .context("parse release manifest")?,
+    )
 }
 
 const SIGNER: &str = "atelier-release";
@@ -127,25 +190,39 @@ const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 
 pub(super) fn canonical_key(key: &[u8]) -> Result<String> {
     let key = std::str::from_utf8(key)?.trim();
-    if key.lines().count() != 1 { bail!("expected one Ed25519 public key"); }
+    if key.lines().count() != 1 {
+        bail!("expected one Ed25519 public key");
+    }
     let mut fields = key.split_ascii_whitespace();
-    if fields.next() != Some("ssh-ed25519") { bail!("only plain Ed25519 publisher keys are supported"); }
+    if fields.next() != Some("ssh-ed25519") {
+        bail!("only plain Ed25519 publisher keys are supported");
+    }
     let blob = fields.next().context("missing public key blob")?;
     // Ed25519's SSH wire blob is 51 bytes, encoded as 68 base64 characters.
-    if blob.len() != 68 || !blob.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')) {
+    if blob.len() != 68
+        || !blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
         bail!("invalid Ed25519 public key encoding");
     }
     Ok(format!("ssh-ed25519 {blob}"))
 }
 
 fn allowed_signer(key: &[u8]) -> Result<String> {
-    Ok(format!("{SIGNER} namespaces=\"{NAMESPACE}\" {}\n", canonical_key(key)?))
+    Ok(format!(
+        "{SIGNER} namespaces=\"{NAMESPACE}\" {}\n",
+        canonical_key(key)?
+    ))
 }
 
 pub(super) fn authenticate(bytes: &[u8], signature: &[u8], key: &[u8]) -> Result<()> {
     let metadata = fs::metadata(SSH_KEYGEN).context("OpenSSH ssh-keygen is required")?;
-    if !metadata.is_file() || metadata.uid() != 0 || metadata.permissions().mode() & 0o022 != 0
-        || metadata.permissions().mode() & 0o111 == 0 {
+    if !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.permissions().mode() & 0o022 != 0
+        || metadata.permissions().mode() & 0o111 == 0
+    {
         bail!("untrusted system ssh-keygen executable");
     }
     // Snapshot the exact bytes to verify, including the signature and public key.
@@ -158,10 +235,18 @@ pub(super) fn authenticate(bytes: &[u8], signature: &[u8], key: &[u8]) -> Result
     fs::write(&sig, signature)?;
     fs::write(&input, bytes)?;
     let result = Command::new(SSH_KEYGEN)
-        .args(["-Y", "verify", "-I", SIGNER, "-n", NAMESPACE, "-f"]).arg(&allowed)
-        .arg("-s").arg(&sig).stdin(Stdio::from(fs::File::open(input)?))
-        .stdout(Stdio::null()).stderr(Stdio::null()).status().context("verify publisher signature")?;
-    if !result.success() { bail!("release signature rejected for the supplied publisher key and namespace"); }
+        .args(["-Y", "verify", "-I", SIGNER, "-n", NAMESPACE, "-f"])
+        .arg(&allowed)
+        .arg("-s")
+        .arg(&sig)
+        .stdin(Stdio::from(fs::File::open(input)?))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("verify publisher signature")?;
+    if !result.success() {
+        bail!("release signature rejected for the supplied publisher key and namespace");
+    }
     Ok(())
 }
 
@@ -170,7 +255,8 @@ pub fn verify_signed(path: &Path, signature: &Path, key: &Path, source: &Path) -
     let signature = bounded_file(signature, 16 * 1024)?;
     let key = bounded_file(key, 8 * 1024)?;
     authenticate(&bytes, &signature, &key)?;
-    let release: ReleaseManifest = serde_json::from_slice(&bytes).context("parse authenticated manifest")?;
+    let release: ReleaseManifest =
+        serde_json::from_slice(&bytes).context("parse authenticated manifest")?;
     release.verify_local(source)?;
     println!("Release {} ({}) signature and local artifact hashes verified against the supplied publisher key.", release.version, release.revision);
     println!("Trust the public key only after independent authentication. Freshness, revocation, ABI and hardware compatibility are not established.");
@@ -201,7 +287,10 @@ pub fn generate(args: &[String]) -> Result<()> {
 pub fn verify(path: &Path, source: &Path) -> Result<()> {
     let release = load(path)?;
     release.verify_local(source)?;
-    println!("Release {} ({}) matches local artifact sizes and SHA-256 hashes.", release.version, release.revision);
+    println!(
+        "Release {} ({}) matches local artifact sizes and SHA-256 hashes.",
+        release.version, release.revision
+    );
     println!("Manifest authenticity, declared revision, ABI and hardware compatibility are not verified.");
     Ok(())
 }
@@ -218,7 +307,9 @@ mod tests {
     #[test]
     fn dependency_complete_manifest_verifies_and_detects_same_size_corruption() {
         let tmp = tempfile::tempdir().unwrap();
-        for name in ["atelier-session", "atelier-compositor"] { artifact(tmp.path(), name, b"old"); }
+        for name in ["atelier-session", "atelier-compositor"] {
+            artifact(tmp.path(), name, b"old");
+        }
         let release = create(tmp.path(), "0.1.0-alpha.1", REV, &["session".into()]).unwrap();
         assert_eq!(release.products, vec!["compositor", "session"]);
         release.verify_local(tmp.path()).unwrap();
@@ -246,8 +337,10 @@ mod tests {
         assert!(allowed_signer(b"ssh-ed25519 abc\nattacker ssh-ed25519 abc").is_err());
         let blob = "A".repeat(68);
         let key = format!("ssh-ed25519 {blob} comment");
-        assert_eq!(allowed_signer(key.as_bytes()).unwrap(),
-            format!("atelier-release namespaces=\"atelier-release-v1\" ssh-ed25519 {blob}\n"));
+        assert_eq!(
+            allowed_signer(key.as_bytes()).unwrap(),
+            format!("atelier-release namespaces=\"atelier-release-v1\" ssh-ed25519 {blob}\n")
+        );
     }
 
     #[test]
@@ -256,15 +349,24 @@ mod tests {
         let key = tmp.path().join("publisher");
         let other = tmp.path().join("other");
         for path in [&key, &other] {
-            assert!(Command::new(SSH_KEYGEN).args(["-q", "-t", "ed25519", "-N", "", "-f"])
-                .arg(path).status().unwrap().success());
+            assert!(Command::new(SSH_KEYGEN)
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success());
         }
         let data = tmp.path().join("manifest.json");
         let bytes = b"fixture release bytes\n";
         fs::write(&data, bytes).unwrap();
         let sign = |namespace: &str| {
-            assert!(Command::new(SSH_KEYGEN).args(["-Y", "sign", "-n", namespace, "-f"])
-                .arg(&key).arg(&data).status().unwrap().success());
+            assert!(Command::new(SSH_KEYGEN)
+                .args(["-Y", "sign", "-n", namespace, "-f"])
+                .arg(&key)
+                .arg(&data)
+                .status()
+                .unwrap()
+                .success());
             let sig = tmp.path().join("manifest.json.sig");
             let result = fs::read(&sig).unwrap();
             fs::remove_file(sig).unwrap();

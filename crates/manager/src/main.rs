@@ -1,34 +1,39 @@
 //! Initial read-only ecosystem manager and installation diagnostics.
 use anyhow::{bail, Result};
-mod catalog;
-mod customization;
-mod customization_registry;
-mod customization_discovery;
-mod login_theme;
-mod login_packs;
 mod access_themes;
-mod login_selection;
-mod locker;
+mod acquire;
+mod catalog;
 #[cfg(feature = "gui")]
 mod cursor_preview;
-mod wizard;
-mod packages;
+mod customization;
+mod customization_discovery;
+mod customization_registry;
 mod deploy;
-mod selection;
-mod session;
-mod mango;
-#[cfg(feature = "gui")]
-mod rice;
-#[cfg(feature = "gui")]
-mod live_rice;
-mod release;
-mod trust;
 mod discovery;
-mod acquire;
 #[cfg(feature = "gui")]
 mod gui;
+#[cfg(feature = "gui")]
+mod live_rice;
+mod locker;
+mod login_packs;
+mod login_selection;
+mod login_theme;
+mod mango;
+mod packages;
+mod release;
+#[cfg(feature = "gui")]
+mod rice;
+mod selection;
+mod session;
+mod trust;
+mod wizard;
 use serde::Serialize;
-use std::{env, fs, io::{self, BufRead, IsTerminal, Read, Write}, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
+use std::{
+    env, fs,
+    io::{self, BufRead, IsTerminal, Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 struct Distribution {
@@ -38,7 +43,10 @@ struct Distribution {
 }
 
 #[derive(Debug, Serialize)]
-struct Executable { name: &'static str, path: Option<PathBuf> }
+struct Executable {
+    name: &'static str,
+    path: Option<PathBuf>,
+}
 
 #[derive(Debug, Serialize)]
 struct Report {
@@ -55,22 +63,39 @@ struct Report {
 }
 
 fn token(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 fn unquote(value: &str) -> Option<&str> {
     let value = value.trim();
-    if value.starts_with('"') { value.strip_prefix('"')?.strip_suffix('"') }
-    else if value.starts_with('\'') { value.strip_prefix('\'')?.strip_suffix('\'') }
-    else { Some(value) }
+    if value.starts_with('"') {
+        value.strip_prefix('"')?.strip_suffix('"')
+    } else if value.starts_with('\'') {
+        value.strip_prefix('\'')?.strip_suffix('\'')
+    } else {
+        Some(value)
+    }
 }
 fn parse_os_release(text: &str) -> Distribution {
     let mut result = Distribution::default();
     for line in text.lines() {
-        let Some((key, raw)) = line.split_once('=') else { continue; };
-        let Some(value) = unquote(raw) else { continue; };
+        let Some((key, raw)) = line.split_once('=') else {
+            continue;
+        };
+        let Some(value) = unquote(raw) else {
+            continue;
+        };
         match key.trim() {
             "ID" if token(value) => result.id = Some(value.to_owned()),
-            "ID_LIKE" => result.id_like = value.split_whitespace().filter(|part| token(part)).map(str::to_owned).collect(),
+            "ID_LIKE" => {
+                result.id_like = value
+                    .split_whitespace()
+                    .filter(|part| token(part))
+                    .map(str::to_owned)
+                    .collect()
+            }
             "VERSION_ID" if token(value) => result.version = Some(value.to_owned()),
             _ => {}
         }
@@ -81,19 +106,32 @@ fn parse_os_release(text: &str) -> Distribution {
 fn read_distribution() -> io::Result<Distribution> {
     let file = match fs::File::open("/etc/os-release") {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::File::open("/usr/lib/os-release")?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::File::open("/usr/lib/os-release")?
+        }
         Err(error) => return Err(error),
     };
     let mut text = String::new();
     file.take(64 * 1024 + 1).read_to_string(&mut text)?;
-    if text.len() > 64 * 1024 { return Err(io::Error::new(io::ErrorKind::InvalidData, "os-release exceeds 64 KiB")); }
+    if text.len() > 64 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "os-release exceeds 64 KiB",
+        ));
+    }
     Ok(parse_os_release(&text))
 }
 
 fn find(name: &'static str, dirs: &[PathBuf]) -> Executable {
-    let path = dirs.iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).find(|path| {
-        fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    });
+    let path = dirs
+        .iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        });
     Executable { name, path }
 }
 fn inventory(names: &[&'static str], dirs: &[PathBuf]) -> Vec<Executable> {
@@ -104,22 +142,60 @@ fn report() -> Report {
         Ok(value) => (value, None),
         Err(error) => (Distribution::default(), Some(error.to_string())),
     };
-    let path_dirs: Vec<_> = env::var_os("PATH").map(|value| env::split_paths(&value).collect()).unwrap_or_default();
+    let path_dirs: Vec<_> = env::var_os("PATH")
+        .map(|value| env::split_paths(&value).collect())
+        .unwrap_or_default();
     let mut product_dirs = Vec::new();
     if let Ok(exe) = env::current_exe() {
-        if let Some(parent) = exe.parent() { product_dirs.push(parent.to_path_buf()); }
+        if let Some(parent) = exe.parent() {
+            product_dirs.push(parent.to_path_buf());
+        }
     }
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute()) {
+    if let Some(home) = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
         product_dirs.push(home.join(".local/bin"));
     }
     product_dirs.extend(path_dirs.iter().cloned());
     Report {
-        schema: 1, distribution, distribution_error, architecture: env::consts::ARCH,
-        session_type: env::var("XDG_SESSION_TYPE").ok(), desktop: env::var("XDG_CURRENT_DESKTOP").ok(),
+        schema: 1,
+        distribution,
+        distribution_error,
+        architecture: env::consts::ARCH,
+        session_type: env::var("XDG_SESSION_TYPE").ok(),
+        desktop: env::var("XDG_CURRENT_DESKTOP").ok(),
         package_managers: inventory(&["pacman", "apt", "dnf", "zypper", "nix"], &path_dirs),
-        products: inventory(&["atelier-compositor", "atelier-shell", "atelier-session", "atelier-settings", "atelier-services", "atelier-notifications", "atelier-manager", "atelier", "atelier-workspace"], &product_dirs),
-        compositors: inventory(&["mango", "Hyprland", "niri", "quickshell", "qs"], &product_dirs),
-        optional_tools: inventory(&["playerctl", "pactl", "nmcli", "bluetoothctl", "timeout", "git", "cargo"], &path_dirs),
+        products: inventory(
+            &[
+                "atelier-compositor",
+                "atelier-shell",
+                "atelier-session",
+                "atelier-settings",
+                "atelier-services",
+                "atelier-notifications",
+                "atelier-manager",
+                "atelier",
+                "atelier-workspace",
+            ],
+            &product_dirs,
+        ),
+        compositors: inventory(
+            &["mango", "Hyprland", "niri", "quickshell", "qs"],
+            &product_dirs,
+        ),
+        optional_tools: inventory(
+            &[
+                "playerctl",
+                "pactl",
+                "nmcli",
+                "bluetoothctl",
+                "timeout",
+                "git",
+                "cargo",
+            ],
+            &path_dirs,
+        ),
     }
 }
 fn show_group(title: &str, entries: &[Executable]) {
@@ -162,20 +238,39 @@ fn guided_native(source: &Path) -> Result<()> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum InstallAction { Packages, Native, Mango, MangoPlan }
+enum InstallAction {
+    Packages,
+    Native,
+    Mango,
+    MangoPlan,
+}
 
-fn installer_choice(input: &mut impl BufRead, out: &mut impl Write) -> Result<Option<InstallAction>> {
+fn installer_choice(
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<Option<InstallAction>> {
     loop {
         writeln!(out, "\nAtelier ecosystem installer (experimental)")?;
-        writeln!(out, "  1. Install system package dependencies (Arch-family; may upgrade the system)")?;
-        writeln!(out, "  2. Stage and select trusted native Atelier build binaries")?;
-        writeln!(out, "  3. Mango Atelier setup (MangoWM, Hyprland, Niri and rices)")?;
+        writeln!(
+            out,
+            "  1. Install system package dependencies (Arch-family; may upgrade the system)"
+        )?;
+        writeln!(
+            out,
+            "  2. Stage and select trusted native Atelier build binaries"
+        )?;
+        writeln!(
+            out,
+            "  3. Mango Atelier setup (MangoWM, Hyprland, Niri and rices)"
+        )?;
         writeln!(out, "  4. Preview Mango Atelier setup")?;
         writeln!(out, "  q. Exit")?;
         write!(out, "Choose an independent operation [q]: ")?;
         out.flush()?;
         let mut line = String::new();
-        if input.read_line(&mut line)? == 0 { return Ok(None); }
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
         match line.trim() {
             "1" => return Ok(Some(InstallAction::Packages)),
             "2" => return Ok(Some(InstallAction::Native)),
@@ -197,7 +292,9 @@ fn installer_path(prompt: &str) -> Result<Option<String>> {
 }
 
 fn installer_menu() -> Result<()> {
-    if nix::unistd::Uid::effective().is_root() { bail!("run as your desktop user, not root"); }
+    if nix::unistd::Uid::effective().is_root() {
+        bail!("run as your desktop user, not root");
+    }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         bail!("the ecosystem installer requires an interactive terminal");
     }
@@ -215,7 +312,9 @@ fn installer_menu() -> Result<()> {
             Some(action @ (InstallAction::Mango | InstallAction::MangoPlan)) => {
                 if let Some(source) = installer_path("Trusted Mango Atelier checkout directory")? {
                     let mut args = vec!["--from".to_owned(), source];
-                    if action == InstallAction::MangoPlan { args.push("--plan".to_owned()); }
+                    if action == InstallAction::MangoPlan {
+                        args.push("--plan".to_owned());
+                    }
                     mango::run(&args)?;
                 }
             }
@@ -356,16 +455,25 @@ mod tests {
     #[test]
     fn installer_menu_requires_explicit_backend_selection() {
         for (answer, expected) in [
-            ("1\n", Some(InstallAction::Packages)), ("2\n", Some(InstallAction::Native)),
-            ("3\n", Some(InstallAction::Mango)), ("4\n", Some(InstallAction::MangoPlan)),
-            ("invalid\nq\n", None), ("\n", None), ("", None),
+            ("1\n", Some(InstallAction::Packages)),
+            ("2\n", Some(InstallAction::Native)),
+            ("3\n", Some(InstallAction::Mango)),
+            ("4\n", Some(InstallAction::MangoPlan)),
+            ("invalid\nq\n", None),
+            ("\n", None),
+            ("", None),
         ] {
-            assert_eq!(installer_choice(&mut io::Cursor::new(answer), &mut Vec::new()).unwrap(), expected);
+            assert_eq!(
+                installer_choice(&mut io::Cursor::new(answer), &mut Vec::new()).unwrap(),
+                expected
+            );
         }
     }
     #[test]
     fn os_release_is_parsed_without_shell_expansion() {
-        let distro = parse_os_release("ID=cachyos\nID_LIKE=\"arch linux\"\nVERSION_ID='2026.11'\nPRETTY_NAME=$(touch file)\n");
+        let distro = parse_os_release(
+            "ID=cachyos\nID_LIKE=\"arch linux\"\nVERSION_ID='2026.11'\nPRETTY_NAME=$(touch file)\n",
+        );
         assert_eq!(distro.id.as_deref(), Some("cachyos"));
         assert_eq!(distro.id_like, vec!["arch", "linux"]);
         assert_eq!(distro.version.as_deref(), Some("2026.11"));

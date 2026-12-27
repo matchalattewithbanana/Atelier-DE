@@ -3,7 +3,10 @@
 //! must supply readiness from the confirmed lock, mapped root and exact focus.
 use std::{
     io,
-    sync::{atomic::{compiler_fence, Ordering}, mpsc::{self, Receiver, TryRecvError}},
+    sync::{
+        atomic::{compiler_fence, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -26,7 +29,10 @@ struct Password {
 }
 impl Default for Password {
     fn default() -> Self {
-        Self { bytes: Box::new([0; CAPACITY]), len: 0 }
+        Self {
+            bytes: Box::new([0; CAPACITY]),
+            len: 0,
+        }
     }
 }
 impl Password {
@@ -40,7 +46,9 @@ impl Password {
         true
     }
     fn backspace(&mut self) -> bool {
-        if self.len == 0 { return false; }
+        if self.len == 0 {
+            return false;
+        }
         let mut start = self.len - 1;
         while start > 0 && self.bytes[start] & 0xc0 == 0x80 {
             start -= 1;
@@ -55,7 +63,9 @@ impl Password {
     }
 }
 impl Drop for Password {
-    fn drop(&mut self) { self.clear(); }
+    fn drop(&mut self) {
+        self.clear();
+    }
 }
 
 struct Pending {
@@ -88,7 +98,9 @@ impl Entry {
     /// Re-entering focus cannot resurrect an attempt that was invalidated.
     pub(super) fn set_ready(&mut self, ready: bool) {
         self.ready = ready;
-        if !ready { self.cancel(); }
+        if !ready {
+            self.cancel();
+        }
     }
 
     pub(super) fn cancel(&mut self) {
@@ -99,8 +111,10 @@ impl Entry {
     }
 
     fn can_edit(&self, now: Instant) -> bool {
-        self.ready && !self.finished && self.pending.is_none() &&
-            self.retry_after.is_none_or(|until| now >= until)
+        self.ready
+            && !self.finished
+            && self.pending.is_none()
+            && self.retry_after.is_none_or(|until| now >= until)
     }
 
     pub(super) fn insert(&mut self, ch: char, now: Instant) -> bool {
@@ -113,7 +127,9 @@ impl Entry {
 
     /// Length is not exposed. The renderer can show a generic entry indicator
     /// rather than encode the exact password length in the lock surface.
-    pub(super) fn has_input(&self) -> bool { self.password.len != 0 }
+    pub(super) fn has_input(&self) -> bool {
+        self.password.len != 0
+    }
 
     /// Transfer the one existing buffer to a dedicated worker thread. The
     /// injected operation is an internal boundary for the future trusted
@@ -129,19 +145,23 @@ impl Entry {
         }
         let mut secret = std::mem::take(&mut self.password);
         let (tx, rx) = mpsc::sync_channel(1);
-        let spawn = thread::Builder::new().name("atelier-recovery-auth".into()).spawn(move || {
-            let len = secret.len;
-            let decision = authenticate(&mut secret.bytes[..len]);
-            // Erase even if the injected implementation did not do so.
-            drop(secret);
-            let _ = tx.send(decision);
-        });
+        let spawn = thread::Builder::new()
+            .name("atelier-recovery-auth".into())
+            .spawn(move || {
+                let len = secret.len;
+                let decision = authenticate(&mut secret.bytes[..len]);
+                // Erase even if the injected implementation did not do so.
+                drop(secret);
+                let _ = tx.send(decision);
+            });
         if let Err(error) = spawn {
             self.record_failure(now);
             return Err(error);
         }
         self.pending = Some(Pending {
-            result: rx, deadline: now + ATTEMPT_LIMIT, valid: true,
+            result: rx,
+            deadline: now + ATTEMPT_LIMIT,
+            valid: true,
         });
         Ok(true)
     }
@@ -158,7 +178,9 @@ impl Entry {
     /// calls. A late success or disconnected result channel is not approval.
     pub(super) fn poll(&mut self, now: Instant) -> Poll {
         if let Some(pending) = &mut self.pending {
-            if now >= pending.deadline { pending.valid = false; }
+            if now >= pending.deadline {
+                pending.valid = false;
+            }
             let result = match pending.result.try_recv() {
                 Ok(decision) => decision && pending.valid && self.ready,
                 Err(TryRecvError::Disconnected) => false,
@@ -187,7 +209,9 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(2);
         loop {
             let result = entry.poll(now);
-            if result != Poll::Busy { return result; }
+            if result != Poll::Busy {
+                return result;
+            }
             assert!(Instant::now() < end, "synthetic worker did not resolve");
             thread::sleep(Duration::from_millis(1));
         }
@@ -203,7 +227,9 @@ mod tests {
         assert_eq!(&p.bytes[..4], &[b'a', 0, 0, 0]);
         assert!(!p.push('\0'));
         assert!(!p.push('\n'));
-        for _ in 1..CAPACITY { assert!(p.push('x')); }
+        for _ in 1..CAPACITY {
+            assert!(p.push('x'));
+        }
         assert!(!p.push('z'));
         assert!(!p.push('界'));
         p.clear();
@@ -235,7 +261,9 @@ mod tests {
         assert!(entry.submit(now, |p| p == "界".as_bytes()).unwrap());
         assert!(!entry.has_input());
         assert!(!entry.insert('x', now));
-        assert!(!entry.submit(now, |_| panic!("overlapping attempt")).unwrap());
+        assert!(!entry
+            .submit(now, |_| panic!("overlapping attempt"))
+            .unwrap());
         assert_eq!(collect(&mut entry, now), Poll::Verified);
         assert_eq!(entry.poll(now), Poll::Idle);
         assert!(!entry.insert('x', now));
@@ -257,7 +285,9 @@ mod tests {
                 entry.cancel();
             }
             assert_eq!(entry.poll(now), Poll::Busy);
-            assert!(!entry.submit(now, |_| panic!("overlapping attempt")).unwrap());
+            assert!(!entry
+                .submit(now, |_| panic!("overlapping attempt"))
+                .unwrap());
             tx.send(true).unwrap();
             assert_eq!(collect(&mut entry, now), Poll::RetryLater);
             assert!(!entry.insert('x', now));
@@ -279,7 +309,9 @@ mod tests {
         assert_eq!(collect(&mut entry, expired), Poll::RetryLater);
         let next = expired + Duration::from_secs(1);
         assert!(entry.insert('x', next));
-        entry.submit(next, |_| panic!("synthetic worker failure")).unwrap();
+        entry
+            .submit(next, |_| panic!("synthetic worker failure"))
+            .unwrap();
         assert_eq!(collect(&mut entry, next), Poll::RetryLater);
     }
 
@@ -292,7 +324,10 @@ mod tests {
             assert!(entry.insert('x', now));
             assert!(entry.submit(now, |_| false).unwrap());
             assert_eq!(collect(&mut entry, now), Poll::RetryLater);
-            assert!(!entry.insert('x', now + Duration::from_secs(seconds) - Duration::from_millis(1)));
+            assert!(!entry.insert(
+                'x',
+                now + Duration::from_secs(seconds) - Duration::from_millis(1)
+            ));
             now += Duration::from_secs(seconds);
             assert_eq!(entry.poll(now), Poll::Idle);
         }
