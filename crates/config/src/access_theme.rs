@@ -264,6 +264,7 @@ pub fn preset(id: &str) -> Result<Theme> {
 impl Theme {
     /// Greeters and compact displays never get session dashboard tiles.
     /// A host may suppress any optional tile; a theme cannot authorize data.
+    #[allow(clippy::manual_checked_ops)]
     pub fn dashboard_tiles(&self, compact: bool, greeter: bool) -> Vec<Tile> {
         if self.layout != Layout::Dashboard || compact || greeter {
             return Vec::new();

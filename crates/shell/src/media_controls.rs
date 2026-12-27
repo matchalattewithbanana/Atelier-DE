@@ -825,6 +825,6 @@ mod tests {
     #[test]
     fn clock_format() {
         assert_eq!(super::time(65_000_000), "1:05");
-        assert_eq!(super::time(3661_000_000), "1:01:01");
+        assert_eq!(super::time(3_661_000_000), "1:01:01");
     }
 }

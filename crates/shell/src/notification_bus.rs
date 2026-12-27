@@ -30,6 +30,7 @@ pub enum Request {
 pub struct Reply<T> {
     pub snapshot: Result<T, String>,
     pub action_error: Option<String>,
+    #[cfg_attr(not(feature = "layer-panel"), allow(dead_code))]
     pub started: Instant,
 }
 

@@ -49,6 +49,7 @@ impl Notifications {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn notify(
         &self,
         app_name: String,

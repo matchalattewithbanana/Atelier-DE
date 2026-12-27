@@ -170,8 +170,8 @@ pub fn seed_from_raster(raster: &Raster) -> Result<[u8; 3]> {
             .entry([px[0] / 32, px[1] / 32, px[2] / 32])
             .or_default();
         entry.0 += 1;
-        for i in 0..3 {
-            entry.1[i] += u64::from(px[i]);
+        for (sum, channel) in entry.1.iter_mut().zip(px) {
+            *sum += u64::from(*channel);
         }
     }
     let (_, (count, sum)) = bins

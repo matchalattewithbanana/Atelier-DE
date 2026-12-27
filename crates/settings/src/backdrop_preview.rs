@@ -215,6 +215,7 @@ mod tests {
         assert!(sample > 0 && sample < 255);
         assert_eq!(softened[0], [0; 3]);
     }
+    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn bounded_preview_renders_all_effects() {
         let image = ImageSurface::create(Format::ARgb32, 440, 230).unwrap();

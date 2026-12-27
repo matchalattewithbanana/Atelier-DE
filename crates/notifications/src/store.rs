@@ -160,6 +160,8 @@ fn bounded(text: String, chars: usize) -> String {
 }
 
 impl Store {
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
     pub fn notify(
         &mut self,
         replaces: u32,
@@ -181,6 +183,7 @@ impl Store {
             Details::default(),
         )
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn notify_with(
         &mut self,
         replaces: u32,

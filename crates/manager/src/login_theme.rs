@@ -206,6 +206,7 @@ pub(super) struct Inspection {
 }
 pub(super) struct Review {
     pub info: Inspection,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub preview: Option<Raster>,
     _temporary_source: Option<tempfile::TempDir>,
 }

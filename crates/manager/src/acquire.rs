@@ -212,6 +212,7 @@ pub(super) struct CachedReview {
     action: CachedAction,
     detail: String,
 }
+#[allow(clippy::large_enum_variant)]
 enum CachedAction {
     Full,
     Selective(deploy::StagePlan),
