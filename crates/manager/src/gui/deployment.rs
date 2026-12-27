@@ -1,10 +1,14 @@
 //! Confirmed local activation and rollback; no privileged or remote operation.
+use super::{background, label};
+use crate::selection;
 use gtk::prelude::*;
 use std::{cell::RefCell, rc::Rc};
-use crate::selection;
-use super::{background, label};
 
-pub(super) fn controls(window: &gtk::ApplicationWindow, refresh: &gtk::Button, recovery: bool) -> gtk::Box {
+pub(super) fn controls(
+    window: &gtk::ApplicationWindow,
+    refresh: &gtk::Button,
+    recovery: bool,
+) -> gtk::Box {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 8);
     container.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let status = label("Review a selection change before applying it.", "dim-label");
@@ -29,7 +33,11 @@ pub(super) fn controls(window: &gtk::ApplicationWindow, refresh: &gtk::Button, r
     let buttons = vec![activate.clone(), rollback.clone(), verify.clone()];
     let weak_buttons: Vec<_> = buttons.iter().map(|b| b.downgrade()).collect();
     let set_busy = move |busy: bool| {
-        for button in &weak_buttons { if let Some(button) = button.upgrade() { button.set_sensitive(!busy); } }
+        for button in &weak_buttons {
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(!busy);
+            }
+        }
     };
     let set_busy = Rc::new(set_busy);
     let request = {
@@ -38,30 +46,52 @@ pub(super) fn controls(window: &gtk::ApplicationWindow, refresh: &gtk::Button, r
         let status = status.downgrade();
         let set_busy = set_busy.clone();
         Rc::new(move |id: Option<String>, history: bool| {
-            let Some(message) = status.upgrade() else { return; };
+            let Some(message) = status.upgrade() else {
+                return;
+            };
             set_busy(true);
             message.set_text("Verifying target and reviewing selection…");
-            let (window, refresh, status, set_busy) = (window.clone(), refresh.clone(), status.clone(), set_busy.clone());
-            background(move || selection::review_activation(id.as_deref(), history), move |result| {
-                let (Some(window), Some(message)) = (window.upgrade(), status.upgrade()) else { return; };
-                let reviewed = match result {
-                    Ok(reviewed) => reviewed,
-                    Err(error) => { message.set_text(&format!("Review failed: {error:#}")); set_busy(false); return; }
-                };
-                let dialog = gtk::Dialog::builder().title("Confirm deployment selection")
-                    .transient_for(&window).modal(true).default_width(560).build();
-                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-                dialog.add_button("Select deployment", gtk::ResponseType::Accept);
-                dialog.set_default_response(gtk::ResponseType::Cancel);
-                let summary = label(reviewed.detail(), "body");
-                summary.set_selectable(true);
-                summary.set_margin_top(18); summary.set_margin_bottom(18);
-                summary.set_margin_start(18); summary.set_margin_end(18);
-                dialog.content_area().append(&summary);
-                let reviewed = Rc::new(RefCell::new(Some(reviewed)));
-                let (status, refresh, set_busy) = (status.clone(), refresh.clone(), set_busy.clone());
-                message.set_text("Awaiting explicit confirmation.");
-                dialog.connect_response(move |dialog, response| {
+            let (window, refresh, status, set_busy) = (
+                window.clone(),
+                refresh.clone(),
+                status.clone(),
+                set_busy.clone(),
+            );
+            background(
+                move || selection::review_activation(id.as_deref(), history),
+                move |result| {
+                    let (Some(window), Some(message)) = (window.upgrade(), status.upgrade()) else {
+                        return;
+                    };
+                    let reviewed = match result {
+                        Ok(reviewed) => reviewed,
+                        Err(error) => {
+                            message.set_text(&format!("Review failed: {error:#}"));
+                            set_busy(false);
+                            return;
+                        }
+                    };
+                    let dialog = gtk::Dialog::builder()
+                        .title("Confirm deployment selection")
+                        .transient_for(&window)
+                        .modal(true)
+                        .default_width(560)
+                        .build();
+                    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                    dialog.add_button("Select deployment", gtk::ResponseType::Accept);
+                    dialog.set_default_response(gtk::ResponseType::Cancel);
+                    let summary = label(reviewed.detail(), "body");
+                    summary.set_selectable(true);
+                    summary.set_margin_top(18);
+                    summary.set_margin_bottom(18);
+                    summary.set_margin_start(18);
+                    summary.set_margin_end(18);
+                    dialog.content_area().append(&summary);
+                    let reviewed = Rc::new(RefCell::new(Some(reviewed)));
+                    let (status, refresh, set_busy) =
+                        (status.clone(), refresh.clone(), set_busy.clone());
+                    message.set_text("Awaiting explicit confirmation.");
+                    dialog.connect_response(move |dialog, response| {
                     let plan = reviewed.borrow_mut().take();
                     dialog.close();
                     if response != gtk::ResponseType::Accept {
@@ -84,14 +114,20 @@ pub(super) fn controls(window: &gtk::ApplicationWindow, refresh: &gtk::Button, r
                         set_busy(false);
                     });
                 });
-                dialog.present();
-            });
+                    dialog.present();
+                },
+            );
         })
     };
     {
         let request = request.clone();
         let (target, historical) = (target.clone(), historical.clone());
-        activate.connect_clicked(move |_| request(Some(target.text().trim().to_owned()), historical.is_active()));
+        activate.connect_clicked(move |_| {
+            request(
+                Some(target.text().trim().to_owned()),
+                historical.is_active(),
+            )
+        });
     }
     rollback.connect_clicked(move |_| request(None, false));
     {
