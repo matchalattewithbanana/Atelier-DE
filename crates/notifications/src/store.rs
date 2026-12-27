@@ -42,7 +42,7 @@ impl Details {
         owner: Option<String>,
     ) -> Self {
         let mut valid: Vec<Action> = Vec::new();
-        if actions.len() % 2 == 0 && owner.is_some() {
+        if actions.len().is_multiple_of(2) && owner.is_some() {
             for pair in actions.chunks_exact(2).take(MAX_ACTIONS) {
                 let key = &pair[0];
                 if key.is_empty()

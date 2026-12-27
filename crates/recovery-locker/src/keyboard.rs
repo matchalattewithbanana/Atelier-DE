@@ -126,7 +126,7 @@ impl Keyboard {
         if !exact_surface {
             return Ok(());
         }
-        if keys.len() % 4 != 0 || keys.len() / 4 > MAX_HELD {
+        if !keys.len().is_multiple_of(4) || keys.len() / 4 > MAX_HELD {
             bail!("invalid keyboard enter keys");
         }
         for bytes in keys.chunks_exact(4) {

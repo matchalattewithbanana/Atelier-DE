@@ -74,7 +74,7 @@ fn forward_key(
                     &MotionEvent {
                         location,
                         serial,
-                        time: time,
+                        time,
                     },
                 );
                 pointer.frame(state);
@@ -102,7 +102,7 @@ fn forward_button(
             let motion = MotionEvent {
                 location,
                 serial,
-                time: time,
+                time,
             };
             pointer.motion(state, None, &motion);
             if pointer.is_grabbed() {
@@ -116,7 +116,7 @@ fn forward_button(
                 button,
                 state: button_state,
                 serial,
-                time: time,
+                time,
             },
         );
         if blocked && pointer.is_grabbed() {

@@ -478,10 +478,10 @@ pub fn browser(
             };
             let selected = if switch.is_active() {
                 grid.upgrade()
-                    .and_then(|g| g.selected_children().first().and_then(|child| index(child)))
+                    .and_then(|g| g.selected_children().first().and_then(index))
             } else {
                 list.upgrade()
-                    .and_then(|l| l.selected_row().as_ref().and_then(|row| index(row)))
+                    .and_then(|l| l.selected_row().as_ref().and_then(index))
             };
             if let Some(i) = selected {
                 launch(i);

@@ -178,10 +178,7 @@ pub(super) fn bounded_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 fn load(path: &Path) -> Result<ReleaseManifest> {
-    Ok(
-        serde_json::from_slice(&bounded_file(path, 64 * 1024)?)
-            .context("parse release manifest")?,
-    )
+    serde_json::from_slice(&bounded_file(path, 64 * 1024)?).context("parse release manifest")
 }
 
 const SIGNER: &str = "atelier-release";
