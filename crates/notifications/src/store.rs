@@ -43,7 +43,7 @@ impl Details {
     ) -> Self {
         let mut valid: Vec<Action> = Vec::new();
         if actions.len().is_multiple_of(2) && owner.is_some() {
-            for pair in actions.chunks_exact(2).take(MAX_ACTIONS) {
+            for pair in actions.as_chunks::<2>().0.iter().take(MAX_ACTIONS) {
                 let key = &pair[0];
                 if key.is_empty()
                     || key.len() > 128

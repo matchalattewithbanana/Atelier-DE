@@ -162,7 +162,7 @@ pub fn seed_from_raster(raster: &Raster) -> Result<[u8; 3]> {
     }
     let step = (raster.rgba.len() / 4).div_ceil(9216).max(1);
     let mut bins = std::collections::BTreeMap::<[u8; 3], (u64, [u64; 3])>::new();
-    for px in raster.rgba.chunks_exact(4).step_by(step) {
+    for px in raster.rgba.as_chunks::<4>().0.iter().step_by(step) {
         if px[3] < 192 {
             continue;
         }

@@ -126,7 +126,7 @@ pub fn decode(data: &[u8], size: u32) -> Result<Vec<CursorFrame>> {
         .map(|c| {
             // XCursor words are little-endian ARGB, hence BGRA bytes on disk.
             let mut rgba = data[c.start..c.start + c.bytes].to_vec();
-            for p in rgba.chunks_exact_mut(4) {
+            for p in rgba.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
             CursorFrame {
