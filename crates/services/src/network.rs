@@ -36,15 +36,24 @@ pub struct AccessPoint {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct WifiSnapshot { pub schema: u32, pub access_points: Vec<AccessPoint> }
+pub struct WifiSnapshot {
+    pub schema: u32,
+    pub access_points: Vec<AccessPoint>,
+}
 
 fn run(args: &[&str]) -> Result<String> {
     let output = Command::new("timeout")
         .args(["--kill-after=1s", "15s", "nmcli", "--wait", "12"])
-        .args(args).env("LC_ALL", "C").output()
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
         .context("run nmcli through coreutils timeout (both required for network support)")?;
     if !output.status.success() {
-        bail!("NetworkManager command failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+        bail!(
+            "NetworkManager command failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
     String::from_utf8(output.stdout).context("invalid NetworkManager output")
 }
@@ -55,7 +64,9 @@ fn fields(line: &str, count: usize) -> Result<Vec<String>> {
     let mut escaped = false;
     for ch in line.chars() {
         if escaped {
-            if ch != ':' && ch != '\\' { bail!("invalid nmcli escape"); }
+            if ch != ':' && ch != '\\' {
+                bail!("invalid nmcli escape");
+            }
             fields.last_mut().unwrap().push(ch);
             escaped = false;
         } else {
@@ -66,87 +77,182 @@ fn fields(line: &str, count: usize) -> Result<Vec<String>> {
             }
         }
     }
-    if escaped || fields.len() != count { bail!("unexpected nmcli field count or escape"); }
+    if escaped || fields.len() != count {
+        bail!("unexpected nmcli field count or escape");
+    }
     Ok(fields)
 }
 
 fn optional(value: String) -> Option<String> {
-    if value.is_empty() || value == "--" { None } else { Some(value) }
+    if value.is_empty() || value == "--" {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 fn valid_uuid(value: &str) -> bool {
-    value.len() == 36 && value.bytes().enumerate().all(|(i, b)| {
-        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
-    })
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn parse_devices(text: &str) -> Result<Vec<Device>> {
-    text.lines().filter(|line| !line.is_empty()).map(|line| {
-        let [name, kind, state, connection] = fields(line, 4)?.try_into().map_err(|_| anyhow::anyhow!("invalid device fields"))?;
-        if name.is_empty() { bail!("missing device name"); }
-        Ok(Device { name, kind, state, connection: optional(connection) })
-    }).collect()
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let [name, kind, state, connection] = fields(line, 4)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid device fields"))?;
+            if name.is_empty() {
+                bail!("missing device name");
+            }
+            Ok(Device {
+                name,
+                kind,
+                state,
+                connection: optional(connection),
+            })
+        })
+        .collect()
 }
 
 fn parse_profiles(text: &str) -> Result<Vec<Profile>> {
-    text.lines().filter(|line| !line.is_empty()).map(|line| {
-        let [uuid, name, kind] = fields(line, 3)?.try_into().map_err(|_| anyhow::anyhow!("invalid profile fields"))?;
-        if !valid_uuid(&uuid) { bail!("invalid NetworkManager profile UUID"); }
-        Ok(Profile { uuid, name, kind })
-    }).collect()
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let [uuid, name, kind] = fields(line, 3)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid profile fields"))?;
+            if !valid_uuid(&uuid) {
+                bail!("invalid NetworkManager profile UUID");
+            }
+            Ok(Profile { uuid, name, kind })
+        })
+        .collect()
 }
 
 fn parse_wifi(text: &str) -> Result<WifiSnapshot> {
-    let access_points = text.lines().filter(|line| !line.is_empty()).map(|line| {
-        let [active, ssid, bssid, signal, security] = fields(line, 5)?.try_into().map_err(|_| anyhow::anyhow!("invalid access point fields"))?;
-        Ok(AccessPoint {
-            active: active == "*",
-            ssid: optional(ssid), bssid,
-            signal: signal.parse::<u8>().ok().filter(|value| *value <= 100),
-            security: optional(security),
+    let access_points = text
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let [active, ssid, bssid, signal, security] = fields(line, 5)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid access point fields"))?;
+            Ok(AccessPoint {
+                active: active == "*",
+                ssid: optional(ssid),
+                bssid,
+                signal: signal.parse::<u8>().ok().filter(|value| *value <= 100),
+                security: optional(security),
+            })
         })
-    }).collect::<Result<Vec<_>>>()?;
-    Ok(WifiSnapshot { schema: 1, access_points })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(WifiSnapshot {
+        schema: 1,
+        access_points,
+    })
 }
 
 fn profiles(call: &mut impl FnMut(&[&str]) -> Result<String>) -> Result<Vec<Profile>> {
-    parse_profiles(&call(&["--terse", "--escape", "yes", "--fields", "UUID,NAME,TYPE", "connection", "show"])?)
+    parse_profiles(&call(&[
+        "--terse",
+        "--escape",
+        "yes",
+        "--fields",
+        "UUID,NAME,TYPE",
+        "connection",
+        "show",
+    ])?)
 }
 
 fn snapshot_with(mut call: impl FnMut(&[&str]) -> Result<String>) -> Result<NetworkSnapshot> {
-    let devices = parse_devices(&call(&["--terse", "--escape", "yes", "--fields", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])?)?;
+    let devices = parse_devices(&call(&[
+        "--terse",
+        "--escape",
+        "yes",
+        "--fields",
+        "DEVICE,TYPE,STATE,CONNECTION",
+        "device",
+        "status",
+    ])?)?;
     let profiles = profiles(&mut call)?;
     let radio = call(&["radio", "wifi"])?;
-    let wifi_enabled = match radio.trim() { "enabled" => Some(true), "disabled" => Some(false), _ => None };
-    Ok(NetworkSnapshot { schema: 1, wifi_enabled, devices, profiles })
+    let wifi_enabled = match radio.trim() {
+        "enabled" => Some(true),
+        "disabled" => Some(false),
+        _ => None,
+    };
+    Ok(NetworkSnapshot {
+        schema: 1,
+        wifi_enabled,
+        devices,
+        profiles,
+    })
 }
-pub fn network_snapshot() -> Result<NetworkSnapshot> { snapshot_with(run) }
+pub fn network_snapshot() -> Result<NetworkSnapshot> {
+    snapshot_with(run)
+}
 
 pub fn wifi_snapshot(rescan: bool) -> Result<WifiSnapshot> {
-    parse_wifi(&run(&["--terse", "--escape", "yes", "--fields", "IN-USE,SSID,BSSID,SIGNAL,SECURITY",
-        "device", "wifi", "list", "--rescan", if rescan { "yes" } else { "no" }])?)
+    parse_wifi(&run(&[
+        "--terse",
+        "--escape",
+        "yes",
+        "--fields",
+        "IN-USE,SSID,BSSID,SIGNAL,SECURITY",
+        "device",
+        "wifi",
+        "list",
+        "--rescan",
+        if rescan { "yes" } else { "no" },
+    ])?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetworkAction { Wifi(bool), Activate(String), Deactivate(String) }
+pub enum NetworkAction {
+    Wifi(bool),
+    Activate(String),
+    Deactivate(String),
+}
 
-fn action_with(action: NetworkAction, mut call: impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
+fn action_with(
+    action: NetworkAction,
+    mut call: impl FnMut(&[&str]) -> Result<String>,
+) -> Result<()> {
     match action {
-        NetworkAction::Wifi(enabled) => { call(&["radio", "wifi", if enabled { "on" } else { "off" }])?; }
+        NetworkAction::Wifi(enabled) => {
+            call(&["radio", "wifi", if enabled { "on" } else { "off" }])?;
+        }
         action @ (NetworkAction::Activate(_) | NetworkAction::Deactivate(_)) => {
             let (command, uuid) = match action {
                 NetworkAction::Activate(uuid) => ("up", uuid),
                 NetworkAction::Deactivate(uuid) => ("down", uuid),
                 _ => unreachable!(),
             };
-            if !valid_uuid(&uuid) { bail!("expected a saved connection UUID"); }
-            if !profiles(&mut call)?.iter().any(|profile| profile.uuid == uuid) { bail!("selected connection profile is unavailable"); }
+            if !valid_uuid(&uuid) {
+                bail!("expected a saved connection UUID");
+            }
+            if !profiles(&mut call)?
+                .iter()
+                .any(|profile| profile.uuid == uuid)
+            {
+                bail!("selected connection profile is unavailable");
+            }
             call(&["connection", command, "uuid", &uuid])?;
         }
     }
     Ok(())
 }
-pub fn network_action(action: NetworkAction) -> Result<()> { action_with(action, run) }
+pub fn network_action(action: NetworkAction) -> Result<()> {
+    action_with(action, run)
+}
 
 #[cfg(test)]
 mod tests {
@@ -166,19 +272,37 @@ mod tests {
     }
     #[test]
     fn actions_accept_only_saved_uuid_and_literal_arguments() {
-        assert!(action_with(NetworkAction::Activate("--help".into()), |_| panic!("invalid UUID must not call provider")).is_err());
-        assert!(action_with(NetworkAction::Deactivate(UUID.into()), |_| Ok(String::new())).is_err());
+        assert!(
+            action_with(NetworkAction::Activate("--help".into()), |_| panic!(
+                "invalid UUID must not call provider"
+            ))
+            .is_err()
+        );
+        assert!(action_with(
+            NetworkAction::Deactivate(UUID.into()),
+            |_| Ok(String::new())
+        )
+        .is_err());
         let mut calls = Vec::new();
         action_with(NetworkAction::Activate(UUID.into()), |args| {
             calls.push(args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
             Ok(format!("{UUID}:Saved\\:WiFi:802-11-wireless"))
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(calls[1], vec!["connection", "up", "uuid", UUID]);
     }
     #[test]
     fn distinguishes_provider_failure_from_empty_inventory() {
         assert!(snapshot_with(|_| bail!("offline provider")).is_err());
-        let snapshot = snapshot_with(|args| Ok(if args == ["radio", "wifi"] { "disabled" } else { "" }.into())).unwrap();
+        let snapshot = snapshot_with(|args| {
+            Ok(if args == ["radio", "wifi"] {
+                "disabled"
+            } else {
+                ""
+            }
+            .into())
+        })
+        .unwrap();
         assert!(snapshot.devices.is_empty());
         assert!(snapshot.profiles.is_empty());
         assert_eq!(snapshot.wifi_enabled, Some(false));

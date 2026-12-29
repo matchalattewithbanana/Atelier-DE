@@ -1,23 +1,52 @@
 //! Local cursor contact sheet. Only decoded pixel data reaches GTK.
-use gtk::{gdk,glib,prelude::*};
-use super::{background,label};
+use super::{background, label};
+use gtk::{gdk, glib, prelude::*};
 
-pub(super) fn build()->gtk::Box{
-    let outer=gtk::Box::new(gtk::Orientation::Vertical,12);
-    outer.set_margin_top(24);outer.set_margin_bottom(24);outer.set_margin_start(24);outer.set_margin_end(24);
-    outer.append(&label("Cursor previews","title-1"));
+pub(super) fn build() -> gtk::Box {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    outer.set_margin_top(24);
+    outer.set_margin_bottom(24);
+    outer.set_margin_start(24);
+    outer.set_margin_end(24);
+    outer.append(&label("Cursor previews", "title-1"));
     outer.append(&label("Inspect installed XCursor images before selecting them. Static first-frame samples only; no theme activation or remote fetch.","dim-label"));
-    let theme=gtk::Entry::new();theme.set_placeholder_text(Some("Installed XCursor theme name"));
-    let presets=gtk::ComboBoxText::new();
-    for name in atelier_config::CURSOR_PRESETS{presets.append(Some(name),name);}
-    {let theme=theme.downgrade();presets.connect_changed(move|p|{if let (Some(t),Some(id))=(theme.upgrade(),p.active_id()){t.set_text(&id);}});}
-    outer.append(&presets);outer.append(&theme);
-    let size=gtk::SpinButton::with_range(8.0,128.0,1.0);size.set_value(24.0);
-    outer.append(&label("Nominal pointer size","body"));outer.append(&size);
-    let show=gtk::Button::with_label("Preview installed images");outer.append(&show);
-    let status=label("Select a theme to preview.","dim-label");outer.append(&status);
-    let grid=gtk::Grid::builder().column_spacing(12).row_spacing(12).column_homogeneous(true).build();outer.append(&grid);
-    let (theme,size,presets,status,grid)=(theme.downgrade(),size.downgrade(),presets.downgrade(),status.downgrade(),grid.downgrade());
+    let theme = gtk::Entry::new();
+    theme.set_placeholder_text(Some("Installed XCursor theme name"));
+    let presets = gtk::ComboBoxText::new();
+    for name in atelier_config::CURSOR_PRESETS {
+        presets.append(Some(name), name);
+    }
+    {
+        let theme = theme.downgrade();
+        presets.connect_changed(move |p| {
+            if let (Some(t), Some(id)) = (theme.upgrade(), p.active_id()) {
+                t.set_text(&id);
+            }
+        });
+    }
+    outer.append(&presets);
+    outer.append(&theme);
+    let size = gtk::SpinButton::with_range(8.0, 128.0, 1.0);
+    size.set_value(24.0);
+    outer.append(&label("Nominal pointer size", "body"));
+    outer.append(&size);
+    let show = gtk::Button::with_label("Preview installed images");
+    outer.append(&show);
+    let status = label("Select a theme to preview.", "dim-label");
+    outer.append(&status);
+    let grid = gtk::Grid::builder()
+        .column_spacing(12)
+        .row_spacing(12)
+        .column_homogeneous(true)
+        .build();
+    outer.append(&grid);
+    let (theme, size, presets, status, grid) = (
+        theme.downgrade(),
+        size.downgrade(),
+        presets.downgrade(),
+        status.downgrade(),
+        grid.downgrade(),
+    );
     show.connect_clicked(move|button|{
         let (Some(theme),Some(size),Some(presets),Some(status),Some(grid))=(theme.upgrade(),size.upgrade(),presets.upgrade(),status.upgrade(),grid.upgrade())else{return;};
         let name=theme.text().trim().to_string();let selected_size=size.value_as_int() as u32;
