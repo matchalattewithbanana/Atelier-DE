@@ -68,6 +68,7 @@ struct Reply<S> {
 }
 /// Serialize provider operations. A pending invalidation is a single bit,
 /// not a queue of snapshots; hidden cards never start follow-up reads.
+#[allow(clippy::type_complexity)]
 fn worker<S: Send + 'static, A: Send + 'static>(
     card: &gtk::Box,
     status: &gtk::Label,

@@ -20,6 +20,7 @@ fn color(value: &str, fallback: Color) -> Color {
         f64::from(n & 255) / 255.0,
     ]
 }
+#[allow(clippy::too_many_arguments)]
 fn rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, c: Color, alpha: f64) {
     if w <= 0.0 || h <= 0.0 {
         return;

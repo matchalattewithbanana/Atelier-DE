@@ -254,6 +254,7 @@ impl Backdrop {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -290,6 +291,7 @@ impl Backdrop {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn try_render(
         &mut self,
         renderer: &mut GlesRenderer,

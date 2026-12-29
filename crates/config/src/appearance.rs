@@ -995,6 +995,7 @@ mod tests {
         assert!(PanelDensity::Compact.compact(1920, 4, 8));
         assert!(!PanelDensity::Comfortable.compact(640, 9, 24));
     }
+    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn expressive_controls_are_scoped_and_use_readable_roles() {
         let reduced = Appearance {
@@ -1540,6 +1541,7 @@ mod notification_tests {
             0
         );
     }
+    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn invalid_notification_geometry_is_rejected() {
         let mut n = NotificationAppearance::default();

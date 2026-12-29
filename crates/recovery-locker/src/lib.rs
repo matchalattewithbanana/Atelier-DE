@@ -113,7 +113,7 @@ fn allocate_file(bytes: i32) -> Result<File> {
     }
     let fd = unsafe {
         libc::memfd_create(
-            b"atelier-recovery-frame\0".as_ptr().cast(),
+            c"atelier-recovery-frame".as_ptr().cast(),
             libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
         )
     };

@@ -235,6 +235,7 @@ mod tests {
             }
         }
     }
+    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn portable_roundtrip_preserves_local_preferences() {
         let mut base = Appearance::default();

@@ -129,8 +129,8 @@ impl Keyboard {
         if !keys.len().is_multiple_of(4) || keys.len() / 4 > MAX_HELD {
             bail!("invalid keyboard enter keys");
         }
-        for bytes in keys.chunks_exact(4) {
-            let key = u32::from_ne_bytes(bytes.try_into().unwrap());
+        for bytes in keys.as_chunks::<4>().0 {
+            let key = u32::from_ne_bytes(*bytes);
             if key.checked_add(8).is_none() || !self.held.insert(key) {
                 self.held.clear();
                 bail!("invalid held key");

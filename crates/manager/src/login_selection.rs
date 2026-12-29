@@ -130,6 +130,7 @@ impl Location {
         crate::login_theme::validate_entrypoint(&path)?;
         Ok(format!("{:x}", hash.finalize()))
     }
+    #[allow(clippy::too_many_arguments)]
     fn hash_tree(
         &self,
         base: &Path,

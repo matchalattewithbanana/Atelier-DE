@@ -1,6 +1,7 @@
 //! Entry point. Both nested and experimental native modes require explicit selection.
 
 #[cfg(any(feature = "native-session", test))]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
 mod client_damage;
 #[cfg(any(feature = "native-session", test))]
 mod drm_events;
@@ -8,6 +9,7 @@ mod drm_events;
 mod drm_topology;
 mod frame_metrics;
 #[cfg(any(feature = "native-session", test))]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
 mod frame_queue;
 #[cfg(feature = "native-gbm")]
 mod gbm_check;
@@ -34,6 +36,7 @@ mod refresh_pacing;
 mod scene;
 #[cfg(feature = "native-seat")]
 mod seat;
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
 mod session_lock;
 mod state;
 mod workspace_affinity;
