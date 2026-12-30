@@ -3,6 +3,7 @@ use crate::{Appearance, Transparency, WindowBorder, WindowShadow, WindowSpacing}
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
+pub mod presets;
 
 pub(super) fn rgb(value: &str) -> Result<[u8; 3]> {
     if value.len() != 7
