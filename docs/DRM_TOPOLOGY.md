@@ -1,0 +1,9 @@
+# Native DRM topology detection and retirement
+
+The existing native runtime accepts exactly one active CRTC with a mode. Additional connected but inactive connectors are allowed at startup. Before allocating scanout buffers, and periodically (500 ms nominal) before processing flips, it reads a normalized snapshot of connector connection states and CRTC bindings, CRTC active state and mode, and plane CRTC bindings. Framebuffer IDs are excluded from topology equality because normal presentation changes them. The original route's mode and primary-plane geometry are also revalidated. Ordinary submission and completion verify the selected connector, mode, bindings and expected framebuffer.
+
+A changed topology or failed observation permanently invalidates the route generation. Subsequent equal numeric IDs do not revalidate it. The normal loop exits; explicit desktop framebuffer restoration/destruction is deferred to descriptor/seat release when ownership is uncertain. Protected sessions retain their separate quarantine path and never resume desktop dispatch. This intentionally favors avoiding stale DRM writes over seamless reconnect or guaranteed display restoration; even a change to an inactive connector may require restarting the session.
+
+Five deterministic policy tests cover query ordering, connector removal/reappearance, mode/plane/CRTC changes, failed observations and the single-active-CRTC gate.
+
+This is read-only polling of kernel resource state, not atomic topology observation or an event-driven udev hotplug implementation. Cached connector state and changes entirely between polls may evade detection. There is no same-descriptor CRTC reuse, automatic reconnection, additional live output, or new physical acceptance claim. Future work: readiness-driven hotplug notification, verifiable descriptor/submission identity, topology reconciliation, aggregate protection, and hardware tests of removal/reconnect and cleanup.

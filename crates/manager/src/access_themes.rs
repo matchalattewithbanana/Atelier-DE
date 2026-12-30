@@ -1,10 +1,16 @@
 //! Native theme browsing and export, independent of the active login service.
-use anyhow::{bail,Result};
-use atelier_config::{access_theme::{self,Theme,Backdrop,ImageFit,PRESETS},access_bundle::{self,Bundle}};
+use anyhow::{bail, Result};
+use atelier_config::{
+    access_bundle::{self, Bundle},
+    access_theme::{self, Backdrop, ImageFit, Theme, PRESETS},
+};
+use atelier_config::{
+    design::Color,
+    dynamic_palette::{self, Contrast, Options, Variant},
+};
 use std::path::Path;
-use atelier_config::{design::Color,dynamic_palette::{self,Contrast,Options,Variant}};
 
-pub(super) fn run(args:&[String])->Result<()>{
+pub(super) fn run(args: &[String]) -> Result<()> {
     match args{
         [action] if action=="list"=>{
             for (id,name) in PRESETS{println!("{id} — {name}");}

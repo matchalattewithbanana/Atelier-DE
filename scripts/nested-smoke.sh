@@ -51,12 +51,18 @@ if ! [[ -S "$test_runtime/$socket" ]]; then
     exit 1
 fi
 env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$test_runtime" WAYLAND_DISPLAY="$socket" timeout 10s wayland-info >"$test_runtime/protocols.txt"
-for global in wl_compositor wl_shm xdg_wm_base wl_seat wl_output zwlr_layer_shell_v1; do
+for global in wl_compositor wl_shm xdg_wm_base wl_seat wl_output zwlr_layer_shell_v1 wl_data_device_manager zxdg_output_manager_v1; do
     if ! grep -q "interface: '$global'" "$test_runtime/protocols.txt"; then
         echo "Missing protocol: $global" >&2
         exit 1
     fi
 done
+# A nested desktop is not a secure host lock. Fail if an internal
+# experimental lock protocol leaks into its public registry.
+if grep -q "interface: 'ext_session_lock_manager_v1'" "$test_runtime/protocols.txt"; then
+    echo 'Unexpected secure-lock global in nested session' >&2
+    exit 1
+fi
 # Verify an actual workspace command and state transition.
 python3 - "$test_runtime/$socket.workspace" "$test_runtime/$socket.workspace-state" <<'PY'
 import pathlib, socket, sys, time
@@ -126,5 +132,5 @@ if [[ -S "$test_runtime/$socket" ]]; then
     echo 'Supervisor exited but compositor socket remains' >&2
     exit 1
 fi
-[[ ! -e "$test_runtime/$socket.workspace" && ! -e "$test_runtime/$socket.workspace-state" ]]
+[[ ! -e "$test_runtime/$socket.workspace" && ! -e "$test_runtime/$socket.workspace-state" && ! -e "$test_runtime/$socket.tasks" ]]
 echo 'Atelier nested protocol and workspace smoke passed'
