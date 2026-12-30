@@ -21,7 +21,7 @@ fn verify_pixels(bytes: &[u8], pixels: usize) -> Result<()> {
     if pixels.checked_mul(4) != Some(bytes.len()) {
         bail!("unexpected readback length: {}", bytes.len());
     }
-    for (index, rgba) in bytes.chunks_exact(4).enumerate() {
+    for (index, rgba) in bytes.as_chunks::<4>().0.iter().enumerate() {
         if rgba[..3].iter().any(|&channel| channel.abs_diff(SHADE) > 2) {
             bail!("GPU readback mismatch at pixel {index}: {:?}", rgba);
         }
