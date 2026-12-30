@@ -16,4 +16,11 @@ The native feature tests require additional development libraries; see the [impl
 
 Keep compositor policy independent of GUI toolkits. Use standard protocols where possible; optional shell capabilities must degrade gracefully. Do not widen privilege or expose a disabled security protocol without an explicit review and acceptance evidence.
 
-Do not include credentials, personal paths, hardware serial numbers or private logs in reports. The repository's licensing terms require maintainer clarification; avoid importing external assets or code until their terms and provenance are reviewed.
+Do not include credentials, personal paths, hardware serial numbers or private logs in reports. Avoid importing external assets or code until their terms and provenance are reviewed.
+
+
+## Licensing and provenance
+
+Contribute original work only if you have the right to submit it under GPL-3.0-or-later. Identify third-party material and its exact source, revision, license and notices; do not assume public availability gives permission to copy or relicense. Keep upstream terms intact and disclose generated or adapted material when provenance needs review.
+
+See [LICENSING.md](LICENSING.md). Until adoption is reviewed and merged, do not claim existing code or assets are cleared for redistribution.

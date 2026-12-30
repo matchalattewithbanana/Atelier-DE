@@ -3,6 +3,7 @@ name = "atelier-settings"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 atelier-config = { workspace = true, features = ["wallpaper"] }
