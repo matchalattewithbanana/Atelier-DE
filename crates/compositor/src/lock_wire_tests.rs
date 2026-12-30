@@ -1289,6 +1289,117 @@ fn clipboard_owner_disconnect_clears_focused_receiver() {
     assert_eq!(b.selection(), Some(0));
 }
 
+// Sends wl_data_offer.receive and reports whether the source was asked for data.
+fn stale_offer_reaches_source(
+    h: &mut Harness,
+    a: &mut SelectionClient,
+    b: &mut SelectionClient,
+    source: u32,
+    offer: u32,
+) -> bool {
+    use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd};
+    let sink = tempfile::tempfile().unwrap();
+    let payload = clipboard_string("text/plain");
+    let mut message = vec![];
+    push(&mut message, offer);
+    push(&mut message, (((payload.len() + 8) as u32) << 16) | 1);
+    message.extend_from_slice(&payload);
+    let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut ancillary = SendAncillaryBuffer::new(&mut storage);
+    let fds = [sink.as_fd()];
+    assert!(ancillary.push(SendAncillaryMessage::ScmRights(&fds)));
+    let sent = sendmsg(
+        &b.wire.socket,
+        &[IoSlice::new(&message)],
+        &mut ancillary,
+        SendFlags::empty(),
+    )
+    .unwrap();
+    assert_eq!(sent, message.len());
+    b.wire.roundtrip(h);
+    a.wire.roundtrip(h);
+    // wl_data_source.send is opcode 1.
+    a.wire.saw(source, 1)
+}
+
+#[test]
+fn clipboard_is_cleared_and_frozen_across_lock() {
+    let mut h = Harness::new();
+    let mut a = SelectionClient::new(&mut h);
+    let mut b = SelectionClient::new(&mut h);
+    a.focus(&mut h);
+    let source = a.source("text/plain");
+    a.select(&mut h, source);
+
+    let (mut locker, manager, _, _) = setup(&mut h);
+    let lock = locker.lock(manager);
+    locker.roundtrip(&mut h);
+    a.wire.roundtrip(&mut h);
+    assert!(
+        a.wire.saw(source, 2),
+        "selection source not cancelled on lock"
+    );
+    let during = a.source("text/plain");
+    a.select(&mut h, during);
+
+    h.confirm();
+    locker.roundtrip(&mut h);
+    locker.words(lock, 2, &[]);
+    locker.roundtrip(&mut h);
+    assert!(h.state.desktop_visible());
+    b.wire.take();
+    b.focus(&mut h);
+    assert!(
+        b.selection().is_none_or(|id| id == 0),
+        "clipboard survived or was set during lock"
+    );
+}
+
+// Known gap: Smithay 0.7 offers stay usable after their selection is revoked.
+// Run with `-- --ignored`; remove the attribute once offers are revoked.
+#[test]
+#[ignore = "stale offers are not revoked yet, see docs/SELECTION_TESTS.md"]
+fn clipboard_offer_is_revoked_by_lock() {
+    let mut h = Harness::new();
+    let mut a = SelectionClient::new(&mut h);
+    let mut b = SelectionClient::new(&mut h);
+    a.focus(&mut h);
+    let source = a.source("text/plain");
+    a.select(&mut h, source);
+    b.focus(&mut h);
+    let offer = b.selection().filter(|id| *id != 0).unwrap();
+
+    let (mut locker, manager, _, _) = setup(&mut h);
+    locker.lock(manager);
+    locker.roundtrip(&mut h);
+    a.wire.roundtrip(&mut h);
+    a.wire.take();
+    assert!(!stale_offer_reaches_source(
+        &mut h, &mut a, &mut b, source, offer
+    ));
+}
+
+// Known gap: a selection request with an older serial replaces a newer one.
+#[test]
+#[ignore = "selection serial order is not checked yet, see docs/SELECTION_TESTS.md"]
+fn clipboard_rejects_older_selection_serial() {
+    let mut h = Harness::new();
+    let mut a = SelectionClient::new(&mut h);
+    a.focus(&mut h);
+    let older: u32 = SERIAL_COUNTER.next_serial().into();
+    let current = a.source("text/plain");
+    a.select(&mut h, current);
+    a.wire.take();
+    let stale = a.source("text/html");
+    a.wire.words(a.device, 1, &[stale, older]);
+    a.wire.roundtrip(&mut h);
+    assert!(
+        !a.wire.saw(current, 2),
+        "older serial replaced the selection"
+    );
+}
+
 #[test]
 fn destroying_replaced_source_does_not_clear_current_clipboard() {
     let mut h = Harness::new();

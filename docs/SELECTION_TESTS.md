@@ -20,3 +20,14 @@ Additional private tests exercise copy-action negotiation, target enter/drop/lea
 ### Outstanding selection security limitation
 
 In pinned Smithay v0.7.0, clipboard offer objects are created with private ObjectData in selection/offer.rs. Receive checks the stored source's MIME list, not current selection identity, focus or protected-session state. Clearing a selection cancels the old source but does not itself revoke every already-issued offer. The compositor's existing wl_data_device Dispatch guard does not intercept those private offer callbacks. An upstream fix or owned offer implementation with explicit generation/revocation policy is needed before treating the lock boundary as secure. Primary selection uses the same underlying offer machinery; do not expose it until its policy and tests are addressed. No lock protocol registration, primary selection, drag icon rendering or claim of stale-offer isolation is introduced by this PR.
+
+## Lock boundary and serial gaps
+
+`clipboard_is_cleared_and_frozen_across_lock` checks that locking cancels the selection source and that a selection set while locked does not appear after unlock. Owner disconnect is covered by `clipboard_owner_disconnect_clears_focused_receiver`.
+
+Two ignored tests reproduce open gaps and fail today:
+
+- `clipboard_offer_is_revoked_by_lock`: an offer issued before the lock can still ask its old source for data.
+- `clipboard_rejects_older_selection_serial`: a selection request with an older serial replaces a newer one.
+
+Run them with `cargo test --locked -p atelier-compositor --features native-session clipboard_ -- --ignored`. The session-lock global must stay disabled while the first one fails.
