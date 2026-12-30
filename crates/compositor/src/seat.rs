@@ -110,14 +110,14 @@ fn check_drm_reopen(
         .find(|(_, path)| *path == device)
         .map(|(id, _)| id)
         .context("selected DRM device disappeared from inventory")?;
-    let watch = Rc::new(HotplugWatch::new(selected as u64));
+    let watch = Rc::new(HotplugWatch::new(selected));
     let observer = Rc::clone(&watch);
     let token = event_loop
         .handle()
         .insert_source(udev, move |event, _, _| match event {
-            UdevEvent::Added { device_id, .. } => observer.observe(device_id as u64, Notice::Added),
-            UdevEvent::Changed { device_id } => observer.observe(device_id as u64, Notice::Changed),
-            UdevEvent::Removed { device_id } => observer.observe(device_id as u64, Notice::Removed),
+            UdevEvent::Added { device_id, .. } => observer.observe(device_id, Notice::Added),
+            UdevEvent::Changed { device_id } => observer.observe(device_id, Notice::Changed),
+            UdevEvent::Removed { device_id } => observer.observe(device_id, Notice::Removed),
         })
         .map_err(|error| anyhow::anyhow!("register diagnostic DRM monitor: {error}"))?;
     let result = (|| -> Result<()> {
@@ -277,19 +277,19 @@ pub fn check(kind: Check) -> Result<()> {
             if actual != selected {
                 bail!("seat-owned descriptor differs from selected DRM device");
             }
-            let watch = Rc::new(HotplugWatch::new(selected as u64));
+            let watch = Rc::new(HotplugWatch::new(selected));
             let observer = Rc::clone(&watch);
             let token = event_loop
                 .handle()
                 .insert_source(udev, move |event, _, _| match event {
                     UdevEvent::Added { device_id, .. } => {
-                        observer.observe(device_id as u64, Notice::Added)
+                        observer.observe(device_id, Notice::Added)
                     }
                     UdevEvent::Changed { device_id } => {
-                        observer.observe(device_id as u64, Notice::Changed)
+                        observer.observe(device_id, Notice::Changed)
                     }
                     UdevEvent::Removed { device_id } => {
-                        observer.observe(device_id as u64, Notice::Removed)
+                        observer.observe(device_id, Notice::Removed)
                     }
                 })
                 .map_err(|error| anyhow::anyhow!("register DRM hotplug monitor: {error}"))?;

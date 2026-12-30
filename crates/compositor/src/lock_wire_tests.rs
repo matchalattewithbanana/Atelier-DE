@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Registry object ID and each global's (name, version).
+type Registry = (u32, BTreeMap<String, (u32, u32)>);
+
 struct Harness {
     display: Display<Atelier>,
     state: Atelier,
@@ -117,7 +120,7 @@ struct Wire {
     bytes: Vec<u8>,
     events: Vec<Event>,
     closed: bool,
-    registry: Option<(u32, BTreeMap<String, (u32, u32)>)>,
+    registry: Option<Registry>,
 }
 impl Wire {
     fn id(&mut self) -> u32 {
@@ -233,7 +236,7 @@ impl Wire {
         while self.bytes.len() >= 8 {
             let header = word(&self.bytes, 4);
             let size = (header >> 16) as usize;
-            assert!(size >= 8 && size % 4 == 0);
+            assert!(size >= 8 && size.is_multiple_of(4));
             if self.bytes.len() < size {
                 break;
             }

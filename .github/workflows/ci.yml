@@ -61,6 +61,8 @@ jobs:
 
       - name: Compile integrated native session
         run: cargo +1.100.1 test --locked -p atelier-compositor --features native-session
+      - name: Clippy native session
+        run: cargo +1.100.1 clippy --locked -p atelier-compositor --all-targets --features native-session -- -D warnings
 
       - name: Build GTK layer-shell dependency and panel
         run: |

@@ -1377,6 +1377,7 @@ fn rebuild_protected_graphics(
 }
 
 #[cfg(feature = "native-session")]
+#[allow(clippy::too_many_arguments)]
 fn quarantine_protected(
     card: &Card<'_>,
     route: &Route,
