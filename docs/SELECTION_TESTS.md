@@ -10,7 +10,7 @@ Coverage:
 - A receiver passes a real file descriptor with wl_data_offer.receive; the source receives it through SCM_RIGHTS and writes bytes that the receiver reads back.
 - Drag admission requires a current pointer grab serial and exact origin surface. The pinned Smithay 0.7 dispatcher checks the serial but does not explicitly compare the origin in that path. Wrong-client/wrong-origin and wrong-serial requests must not replace the implicit grab. Valid initiation and release remain possible.
 
-Limitations: direct seat focus and synthetic pointer events are not physical input acceptance. Selection serial validation, owner disconnect, stale offers and lock-transition isolation require additional coverage. Full cross-client drag negotiation, icon rendering, payload delivery, cancellation and touch drag remain outstanding. No primary-selection, host clipboard bridge, persistence or secure-lock claim. The private test harness's lock global remains test-only.
+Limitations: direct seat focus and synthetic pointer events are not physical input acceptance. Stale offers require additional work (see below). Full cross-client drag negotiation, icon rendering, payload delivery, cancellation and touch drag remain outstanding. No primary-selection, host clipboard bridge, persistence or secure-lock claim. The private test harness's lock global remains test-only.
 
 
 ## Drag lifecycle and source cleanup
@@ -25,9 +25,8 @@ In pinned Smithay v0.7.0, clipboard offer objects are created with private Objec
 
 `clipboard_is_cleared_and_frozen_across_lock` checks that locking cancels the selection source and that a selection set while locked does not appear after unlock. Owner disconnect is covered by `clipboard_owner_disconnect_clears_focused_receiver`.
 
-Two ignored tests reproduce open gaps and fail today:
+A selection request is ignored if its serial is older than the last accepted one, or was never issued (`clipboard_rejects_older_selection_serial`, `clipboard_rejects_unissued_serial_without_blocking_later_requests`). This orders requests only; it does not prove a serial came from that client's own input event.
 
-- `clipboard_offer_is_revoked_by_lock`: an offer issued before the lock can still ask its old source for data.
-- `clipboard_rejects_older_selection_serial`: a selection request with an older serial replaces a newer one.
+One ignored test reproduces an open gap and fails today: `clipboard_offer_is_revoked_by_lock`. An offer issued before the lock can still ask its old source for data.
 
-Run them with `cargo test --locked -p atelier-compositor --features native-session clipboard_ -- --ignored`. The session-lock global must stay disabled while the first one fails.
+Run it with `cargo test --locked -p atelier-compositor --features native-session clipboard_ -- --ignored`. The session-lock global must stay disabled while it fails.

@@ -1383,9 +1383,7 @@ fn clipboard_offer_is_revoked_by_lock() {
     ));
 }
 
-// Known gap: a selection request with an older serial replaces a newer one.
 #[test]
-#[ignore = "selection serial order is not checked yet, see docs/SELECTION_TESTS.md"]
 fn clipboard_rejects_older_selection_serial() {
     let mut h = Harness::new();
     let mut a = SelectionClient::new(&mut h);
@@ -1401,6 +1399,27 @@ fn clipboard_rejects_older_selection_serial() {
         !a.wire.saw(current, 2),
         "older serial replaced the selection"
     );
+}
+
+#[test]
+fn clipboard_rejects_unissued_serial_without_blocking_later_requests() {
+    let mut h = Harness::new();
+    let mut a = SelectionClient::new(&mut h);
+    a.focus(&mut h);
+    let current = a.source("text/plain");
+    a.select(&mut h, current);
+    a.wire.take();
+    let future = u32::from(SERIAL_COUNTER.next_serial()).wrapping_add(1_000_000);
+    let forged = a.source("text/html");
+    a.wire.words(a.device, 1, &[forged, future]);
+    a.wire.roundtrip(&mut h);
+    assert!(
+        !a.wire.saw(current, 2),
+        "unissued serial replaced the selection"
+    );
+    let next = a.source("text/uri-list");
+    a.select(&mut h, next);
+    assert!(a.wire.saw(current, 2), "later valid request was blocked");
 }
 
 #[test]
