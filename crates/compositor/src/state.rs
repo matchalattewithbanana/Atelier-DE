@@ -63,6 +63,8 @@ pub struct Atelier {
     shm: ShmState,
     seats: SeatState<Self>,
     data_device: DataDeviceState,
+    // Serial of the last accepted clipboard selection request.
+    selection_serial: Option<Serial>,
     clipboard_source: Option<WlDataSource>,
     _outputs: OutputManagerState,
     #[cfg(feature = "native-session")]
@@ -153,6 +155,7 @@ impl Atelier {
             shm: ShmState::new::<Self>(display, vec![]),
             seats,
             data_device: DataDeviceState::new::<Self>(display),
+            selection_serial: None,
             clipboard_source: None,
             _outputs: OutputManagerState::new_with_xdg_output::<Self>(display),
             #[cfg(feature = "native-session")]
@@ -1504,7 +1507,7 @@ impl Dispatch<WlDataDevice, DataDeviceUserData> for Atelier {
                 return;
             }
         }
-        if let wl_data_device::Request::SetSelection { source, .. } = &request {
+        if let wl_data_device::Request::SetSelection { source, serial } = &request {
             use smithay::reexports::wayland_server::Resource;
             // Mirror Smithay's focused-client admission on our single seat.
             if !state
@@ -1514,6 +1517,18 @@ impl Dispatch<WlDataDevice, DataDeviceUserData> for Atelier {
             {
                 return;
             }
+            // Ignore requests older than the accepted selection, and serials
+            // that were never issued and would block later requests.
+            // Serial comparison handles wraparound.
+            let serial = Serial::from(*serial);
+            if !SERIAL_COUNTER.next_serial().is_no_older_than(&serial)
+                || state
+                    .selection_serial
+                    .is_some_and(|last| !serial.is_no_older_than(&last))
+            {
+                return;
+            }
+            state.selection_serial = Some(serial);
             state.clipboard_source = source.clone();
         }
         <DataDeviceState as Dispatch<WlDataDevice, DataDeviceUserData, Self>>::request(
