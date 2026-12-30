@@ -23,3 +23,5 @@ Initial CI run 49225339384 exported 373 packages (363 registry dependencies, 10 
 The proposed deny.toml checks acceptable SPDX expressions including the workspace declarations. The license-inventory workflow also generates per-crate CycloneDX 1.5 SBOMs across features and targets. The REUSE job is advisory until exact file-level copyright and licensing annotations are confirmed. SBOMs describe Cargo components, not a complete installed Linux system or redistributed binary/asset inventory.
 
 Outstanding: contributor identity/rights, copied files, native libraries, fonts, optional downloads and release artifact notices. No license-compliance assertion is made.
+
+Provenance, as stated by the maintainer on 2026-12-30: no source code was copied from other projects; the work, including this licensing draft, was produced with Codex, Claude Code and ChatGPT. REUSE.toml records the copyright line on that basis.
