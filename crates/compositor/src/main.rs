@@ -33,6 +33,8 @@ mod output_presentation;
 mod recovery_supervisor;
 #[cfg(any(feature = "native-session", test))]
 mod refresh_pacing;
+#[cfg(any(feature = "native-kms", test))]
+mod route_assignment;
 mod scene;
 #[cfg(feature = "native-seat")]
 mod seat;
